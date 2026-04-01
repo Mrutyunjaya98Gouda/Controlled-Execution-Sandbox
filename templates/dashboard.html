@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Controlled Execution Sandbox — Dashboard</title>
+    <meta name="description" content="Industry-grade controlled execution sandbox with 6-layer security pipeline, real-time monitoring, and comprehensive audit logging.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body>
+    <!-- Header -->
+    <header class="header">
+        <div class="header-left">
+            <div class="logo">
+                <span class="logo-icon">🔒</span>
+                <div>
+                    <h1>Controlled Execution Sandbox</h1>
+                    <p class="subtitle">6-Layer Security Pipeline • OS-Level Isolation • Real-Time Monitoring</p>
+                </div>
+            </div>
+        </div>
+        <div class="header-right">
+            <div class="status-indicator" id="status-indicator">
+                <span class="status-dot"></span>
+                <span>System Active</span>
+            </div>
+            <button class="btn btn-outline" onclick="refreshStats()">↻ Refresh</button>
+        </div>
+    </header>
+
+    <main class="main-content">
+        <!-- Stats Bar -->
+        <section class="stats-bar">
+            <div class="stat-card">
+                <div class="stat-value" id="stat-total">0</div>
+                <div class="stat-label">Total Executions</div>
+            </div>
+            <div class="stat-card stat-success">
+                <div class="stat-value" id="stat-allowed">0</div>
+                <div class="stat-label">Allowed</div>
+            </div>
+            <div class="stat-card stat-danger">
+                <div class="stat-value" id="stat-blocked">0</div>
+                <div class="stat-label">Blocked</div>
+            </div>
+            <div class="stat-card stat-warning">
+                <div class="stat-value" id="stat-warnings">0</div>
+                <div class="stat-label">Warnings</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value" id="stat-block-rate">0%</div>
+                <div class="stat-label">Block Rate</div>
+            </div>
+        </section>
+
+        <!-- Main Grid -->
+        <div class="grid-layout">
+            <!-- Execution Panel -->
+            <section class="panel execution-panel">
+                <div class="panel-header">
+                    <h2>⚡ Execute</h2>
+                    <div class="input-type-badges">
+                        <span class="badge badge-python" title="Python expressions & scripts">Python</span>
+                        <span class="badge badge-shell" title="Shell commands (prefix with !)">Shell (!)</span>
+                    </div>
+                </div>
+                <div class="panel-body">
+                    <div class="editor-container">
+                        <textarea id="code-input" class="code-input" 
+                                  placeholder="Enter Python expression, script, or shell command (prefix with !)&#10;&#10;Examples:&#10;  2 + 2&#10;  [x**2 for x in range(10)]&#10;  !echo Hello, World!&#10;  !date&#10;&#10;Try unsafe inputs:&#10;  import os; os.system('rm -rf /')&#10;  open('/etc/passwd').read()&#10;  while True: pass"
+                                  spellcheck="false"></textarea>
+                        <div class="editor-footer">
+                            <span class="char-count" id="char-count">0 chars</span>
+                            <button class="btn btn-primary btn-execute" id="btn-execute" onclick="executeCode()">
+                                <span class="btn-text">▶ Execute</span>
+                                <span class="btn-loading" style="display:none;">⟳ Running...</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Result Display -->
+                    <div class="result-container" id="result-container" style="display:none;">
+                        <div class="result-header" id="result-header">
+                            <span class="result-badge" id="result-badge"></span>
+                            <span class="result-time" id="result-time"></span>
+                        </div>
+                        <div class="result-body" id="result-body"></div>
+                        <div class="result-details" id="result-details" style="display:none;"></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Security Pipeline Panel -->
+            <section class="panel pipeline-panel">
+                <div class="panel-header">
+                    <h2>🛡️ Security Pipeline</h2>
+                </div>
+                <div class="panel-body">
+                    <div class="pipeline">
+                        <div class="pipeline-step" id="pipe-1">
+                            <div class="pipe-number">1</div>
+                            <div class="pipe-info">
+                                <strong>Input Parser</strong>
+                                <small>Classify & validate</small>
+                            </div>
+                            <div class="pipe-status" id="pipe-1-status">—</div>
+                        </div>
+                        <div class="pipeline-connector"></div>
+                        <div class="pipeline-step" id="pipe-2">
+                            <div class="pipe-number">2</div>
+                            <div class="pipe-info">
+                                <strong>Static Analyzer</strong>
+                                <small>AST security scan</small>
+                            </div>
+                            <div class="pipe-status" id="pipe-2-status">—</div>
+                        </div>
+                        <div class="pipeline-connector"></div>
+                        <div class="pipeline-step" id="pipe-3">
+                            <div class="pipe-number">3</div>
+                            <div class="pipe-info">
+                                <strong>Policy Engine</strong>
+                                <small>Whitelist / blacklist</small>
+                            </div>
+                            <div class="pipe-status" id="pipe-3-status">—</div>
+                        </div>
+                        <div class="pipeline-connector"></div>
+                        <div class="pipeline-step" id="pipe-4">
+                            <div class="pipe-number">4</div>
+                            <div class="pipe-info">
+                                <strong>Filesystem Guard</strong>
+                                <small>Path access control</small>
+                            </div>
+                            <div class="pipe-status" id="pipe-4-status">—</div>
+                        </div>
+                        <div class="pipeline-connector"></div>
+                        <div class="pipeline-step" id="pipe-5">
+                            <div class="pipe-number">5</div>
+                            <div class="pipe-info">
+                                <strong>Resource Monitor</strong>
+                                <small>CPU / Memory / Processes</small>
+                            </div>
+                            <div class="pipe-status" id="pipe-5-status">—</div>
+                        </div>
+                        <div class="pipeline-connector"></div>
+                        <div class="pipeline-step" id="pipe-6">
+                            <div class="pipe-number">6</div>
+                            <div class="pipe-info">
+                                <strong>Audit Logger</strong>
+                                <small>Complete audit trail</small>
+                            </div>
+                            <div class="pipe-status" id="pipe-6-status">—</div>
+                        </div>
+                    </div>
+
+                    <!-- Policy Info -->
+                    <div class="policy-info" id="policy-info">
+                        <h3>Active Policy</h3>
+                        <div class="policy-grid" id="policy-grid"></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Audit Log Panel -->
+            <section class="panel log-panel">
+                <div class="panel-header">
+                    <h2>📋 Audit Log</h2>
+                    <button class="btn btn-sm" onclick="refreshLogs()">↻</button>
+                </div>
+                <div class="panel-body">
+                    <div class="log-entries" id="log-entries">
+                        <div class="log-empty">No executions yet. Try running some code above.</div>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <!-- Footer -->
+    <footer class="footer">
+        <p>Controlled Execution Sandbox — Industry-Grade Security</p>
+    </footer>
+
+    <script src="/static/dashboard.js"></script>
+</body>
+</html>

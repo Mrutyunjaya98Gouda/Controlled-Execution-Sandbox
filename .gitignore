@@ -1,0 +1,22 @@
+# Environments
+venv/
+env/
+.env
+.venv
+__pycache__/
+*.py[cod]
+
+# Logs
+logs/
+*.log
+
+# Workspace
+sandbox_workspace/
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store

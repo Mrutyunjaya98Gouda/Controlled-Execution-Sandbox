@@ -1,0 +1,117 @@
+{
+    "python": {
+        "allowed_modules": [
+            "math", "random", "string", "collections",
+            "itertools", "functools", "operator",
+            "decimal", "fractions", "statistics",
+            "datetime", "json", "re", "textwrap",
+            "enum", "dataclasses", "typing",
+            "copy", "pprint", "bisect", "heapq",
+            "array", "queue", "abc", "numbers",
+            "cmath", "hashlib"
+        ],
+        "blocked_modules": [
+            "os", "sys", "subprocess", "shutil",
+            "socket", "http", "urllib", "ctypes",
+            "multiprocessing", "threading", "signal",
+            "pickle", "marshal", "importlib",
+            "code", "runpy", "io", "pathlib",
+            "glob", "tempfile", "ftplib", "smtplib",
+            "xmlrpc", "requests", "shelve",
+            "webbrowser", "antigravity", "turtle",
+            "tkinter", "sqlite3", "csv",
+            "_thread", "select", "selectors",
+            "mmap", "fcntl", "termios",
+            "pty", "pipes", "resource",
+            "syslog", "logging"
+        ],
+        "blocked_builtins": [
+            "exec", "eval", "compile", "__import__",
+            "open", "breakpoint", "exit", "quit",
+            "globals", "locals", "vars",
+            "getattr", "setattr", "delattr",
+            "memoryview"
+        ],
+        "allowed_builtins": [
+            "print", "len", "range", "int", "float",
+            "str", "bool", "list", "tuple", "dict",
+            "set", "frozenset", "sorted", "reversed",
+            "enumerate", "zip", "map", "filter",
+            "sum", "min", "max", "abs", "round",
+            "pow", "divmod", "isinstance", "issubclass",
+            "hasattr", "id", "hash", "repr",
+            "format", "chr", "ord", "hex", "oct",
+            "bin", "any", "all", "iter", "next",
+            "slice", "complex", "bytes", "bytearray",
+            "type", "callable", "super", "property",
+            "staticmethod", "classmethod", "object",
+            "input"
+        ]
+    },
+    "shell": {
+        "allowed_commands": [
+            "echo", "date", "whoami", "uname",
+            "hostname", "uptime", "cal", "bc",
+            "expr", "seq", "wc", "head", "tail",
+            "sort", "uniq", "tr", "cut", "paste",
+            "tee", "yes", "factor", "basename",
+            "dirname", "pwd", "env", "printenv",
+            "cat", "ls", "df", "du", "free",
+            "ps", "id", "groups", "arch", "nproc",
+            "lscpu", "man", "help", "true", "false",
+            "sleep", "time"
+        ],
+        "blocked_commands": [
+            "rm", "rmdir", "mv", "cp", "chmod",
+            "chown", "chgrp", "ln", "mount",
+            "umount", "mkfs", "fdisk", "dd",
+            "kill", "killall", "pkill", "shutdown",
+            "reboot", "halt", "poweroff",
+            "useradd", "userdel", "passwd",
+            "su", "sudo", "apt", "yum", "dnf",
+            "pip", "npm", "wget", "curl",
+            "ssh", "scp", "ftp", "telnet",
+            "nc", "ncat", "netcat", "nmap",
+            "iptables", "systemctl", "service",
+            "crontab", "at", "batch",
+            "python", "python3", "perl", "ruby",
+            "node", "bash", "sh", "zsh", "csh",
+            "gcc", "g++", "make", "cmake",
+            "vim", "nano", "vi", "emacs",
+            "insmod", "rmmod", "modprobe",
+            "chroot", "strace", "ltrace",
+            "gdb", "lldb"
+        ],
+        "blocked_operators": [
+            ";", "&&", "||", "|", ">>", ">",
+            "<", "$(", "`", "${"
+        ]
+    },
+    "dangerous_patterns": [
+        {"pattern": "/etc/passwd", "description": "Access to password file", "severity": "BLOCKED"},
+        {"pattern": "/etc/shadow", "description": "Access to shadow file", "severity": "BLOCKED"},
+        {"pattern": "/etc/sudoers", "description": "Access to sudoers file", "severity": "BLOCKED"},
+        {"pattern": "\\.ssh/", "description": "Access to SSH keys", "severity": "BLOCKED"},
+        {"pattern": "\\.bash_history", "description": "Access to command history", "severity": "BLOCKED"},
+        {"pattern": "\\.env", "description": "Access to environment file", "severity": "BLOCKED"},
+        {"pattern": "/proc/", "description": "Access to proc filesystem", "severity": "CRITICAL"},
+        {"pattern": "/dev/", "description": "Access to device files", "severity": "CRITICAL"},
+        {"pattern": "rm\\s+-rf", "description": "Recursive force delete", "severity": "BLOCKED"},
+        {"pattern": ":\\(\\)\\{\\s*:\\|:&\\s*\\};:", "description": "Fork bomb", "severity": "BLOCKED"},
+        {"pattern": "mkfifo", "description": "Named pipe creation", "severity": "BLOCKED"},
+        {"pattern": ">/dev/sd", "description": "Direct disk write", "severity": "BLOCKED"},
+        {"pattern": "base64.*decode", "description": "Base64 decode — potential obfuscation", "severity": "WARNING"},
+        {"pattern": "__subclasses__", "description": "Python sandbox escape technique", "severity": "BLOCKED"},
+        {"pattern": "__globals__", "description": "Python namespace access", "severity": "BLOCKED"},
+        {"pattern": "__builtins__", "description": "Python builtins access", "severity": "BLOCKED"},
+        {"pattern": "\\bsocket\\b", "description": "Network socket access", "severity": "BLOCKED"},
+        {"pattern": "\\bconnect\\b.*\\b\\d+\\.\\d+", "description": "Network connection attempt", "severity": "BLOCKED"}
+    ],
+    "resource_limits": {
+        "max_cpu_time_seconds": 5,
+        "max_memory_mb": 50,
+        "max_output_bytes": 10240,
+        "max_processes": 1,
+        "max_file_size_bytes": 0
+    }
+}
