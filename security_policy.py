@@ -11,10 +11,11 @@ security policies to classify and gate execution.
 import json
 import os
 import re
+import shlex
 from dataclasses import dataclass, field
 from typing import Optional
 
-from static_analyzer import Severity, SecurityFinding, SecurityReport
+from static_analyzer import SecurityReport, Severity
 
 
 @dataclass
@@ -116,7 +117,7 @@ class SecurityPolicy:
                                       "expr", "seq", "wc", "head", "tail",
                                       "sort", "uniq", "tr", "cut", "paste",
                                       "tee", "yes", "factor", "basename",
-                                      "dirname", "pwd", "env", "printenv"],
+                                      "dirname", "pwd"],
                 "blocked_commands": ["rm", "rmdir", "mv", "cp", "chmod",
                                       "chown", "chgrp", "ln", "mount",
                                       "umount", "mkfs", "fdisk", "dd",
@@ -155,9 +156,8 @@ class SecurityPolicy:
             ],
             "resource_limits": {
                 "max_cpu_time_seconds": 5,
-                "max_memory_mb": 50,
+                "max_memory_mb": 128,
                 "max_output_bytes": 10240,
-                "max_processes": 1,
                 "max_file_size_bytes": 0,
             },
         }
@@ -200,7 +200,16 @@ class SecurityPolicy:
         shell_config = self.config.get("shell", {})
 
         # Extract the base command
-        parts = command.strip().split()
+        try:
+            parts = shlex.split(command)
+        except ValueError as e:
+            self._block_count += 1
+            return PolicyVerdict(
+                allowed=False,
+                severity=Severity.BLOCKED,
+                reason=f"The command cannot be parsed: {e}",
+                matched_rules=["UNPARSABLE_COMMAND"],
+            )
         if not parts:
             self._block_count += 1
             return PolicyVerdict(
@@ -301,9 +310,8 @@ class SecurityPolicy:
         """Get configured resource limits."""
         return self.config.get("resource_limits", {
             "max_cpu_time_seconds": 5,
-            "max_memory_mb": 50,
+            "max_memory_mb": 128,
             "max_output_bytes": 10240,
-            "max_processes": 1,
             "max_file_size_bytes": 0,
         })
 

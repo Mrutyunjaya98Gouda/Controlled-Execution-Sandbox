@@ -12,9 +12,9 @@ usage event is logged with timestamps and session context.
 import json
 import os
 import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Optional, Any
+from typing import Optional
 
 
 @dataclass

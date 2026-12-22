@@ -16,11 +16,8 @@ Special commands:
 
 import os
 import sys
-import json
-import time
-import textwrap
 
-from sandbox_engine import SandboxEngine, ExecutionResult
+from sandbox_engine import ExecutionResult, SandboxEngine
 
 
 # ─── ANSI Color Codes ────────────────────────────────────────
@@ -76,8 +73,8 @@ BANNER = f"""
 ║   {Colors.RED}╚═╗├─┤│││ ││├┴┐│ │┌┴┬┘                                       {Colors.CYAN}║
 ║   {Colors.RED}╚═╝┴ ┴┘└┘─┴┘└─┘└─┘┴ └─                                       {Colors.CYAN}║
 ║                                                                  ║
-║   {Colors.WHITE}Industry-Grade Controlled Execution Environment              {Colors.CYAN}║
-║   {Colors.GRAY}6-Layer Security Pipeline │ OS-Level Isolation               {Colors.CYAN}║
+║   {Colors.WHITE}Controlled Execution Sandbox                                {Colors.CYAN}║
+║   {Colors.GRAY}Checks before running │ Isolated with bubblewrap             {Colors.CYAN}║
 ║   {Colors.GRAY}Real-Time Monitoring │ Comprehensive Audit Logging          {Colors.CYAN}║
 ║                                                                  ║
 ╚══════════════════════════════════════════════════════════════════╝{Colors.RESET}

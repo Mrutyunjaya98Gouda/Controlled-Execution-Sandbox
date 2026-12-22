@@ -82,21 +82,12 @@ class FilesystemGuard:
         ".kube",
     ]
 
-    def __init__(self, allowed_dirs: Optional[list[str]] = None):
-        """
-        Initialize the filesystem guard.
+    # The writable directory that programs start in inside the sandbox.
+    WORK_DIR = "/work"
 
-        Args:
-            allowed_dirs: List of directories that are accessible.
-                          If None, a safe default sandbox directory is used.
-        """
-        if allowed_dirs is None:
-            # Create a sandbox temp directory
-            sandbox_dir = os.path.join(os.path.dirname(__file__), "sandbox_workspace")
-            os.makedirs(sandbox_dir, exist_ok=True)
-            self.allowed_dirs = [os.path.realpath(sandbox_dir)]
-        else:
-            self.allowed_dirs = [os.path.realpath(d) for d in allowed_dirs]
+    def __init__(self, allowed_dirs: Optional[list[str]] = None):
+        """Accept paths in the given directories. The default is the sandbox's /work."""
+        self.allowed_dirs = [os.path.normpath(d) for d in (allowed_dirs or [self.WORK_DIR])]
 
         self._check_count = 0
         self._block_count = 0
@@ -121,9 +112,10 @@ class FilesystemGuard:
         """
         self._check_count += 1
 
-        # Resolve the real path (follows symlinks, normalizes ..)
+        # Resolve relative parts such as ..
         try:
-            resolved = os.path.realpath(os.path.expanduser(path))
+            # Paths are meant inside the sandbox, so the host's links do not matter.
+            resolved = os.path.normpath(os.path.join(self.WORK_DIR, os.path.expanduser(path)))
         except (ValueError, OSError) as e:
             self._block_count += 1
             return PathVerdict(
@@ -158,7 +150,7 @@ class FilesystemGuard:
 
         # Check if path is within allowed directories
         in_allowed = any(
-            resolved.startswith(allowed_dir)
+            resolved == allowed_dir or resolved.startswith(allowed_dir + os.sep)
             for allowed_dir in self.allowed_dirs
         )
 
@@ -191,6 +183,12 @@ class FilesystemGuard:
             "..", "~", "${", "$(", "`",
         ]
         return any(seq in path for seq in dangerous_sequences)
+
+    @staticmethod
+    def extract_paths_from_command(argv: list[str]) -> list[str]:
+        """Return every argument, or option value, that names a path."""
+        values = [a.partition("=")[2] if a.startswith("-") else a for a in argv[1:]]
+        return [v for v in values if "/" in v or v.startswith((".", "~"))]
 
     def extract_paths_from_code(self, code: str) -> list[str]:
         """

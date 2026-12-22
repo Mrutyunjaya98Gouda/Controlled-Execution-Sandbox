@@ -1,0 +1,311 @@
+"""The security boundary: runs one program in a Linux sandbox made by bubblewrap.
+
+A sandboxed program
+
+- sees a new root directory that holds only its own program and libraries, all
+  read-only, and small empty directories in memory for /work and /tmp
+- has no network, sees no other process, and has no privileges
+- cannot start another process or thread, or open a socket (seccomp)
+- has limits on CPU time, elapsed time, memory, file size and output
+
+If any part of this cannot be set up, nothing runs.
+"""
+
+import functools
+import json
+import os
+import re
+import selectors
+import shutil
+import signal
+import subprocess
+import sys
+import sysconfig
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import seccomp_filter
+from resource_monitor import ResourceLimits, ResourceUsage
+
+HERE = Path(__file__).resolve().parent
+SYSTEM_PATH = "/usr/bin:/bin"
+SCRATCH_BYTES = 8 * 1024 * 1024
+SAMPLE_SECONDS = 0.02
+
+
+class SandboxUnavailable(RuntimeError):
+    """This machine cannot create the sandbox, so nothing may be executed."""
+
+
+@dataclass
+class SandboxOutcome:
+    returncode: int
+    stdout: str
+    stderr: str
+    usage: ResourceUsage
+    stopped_by: str | None = None  # "output", "time", "cpu" or None
+
+
+@functools.cache
+def _libraries(binary: str) -> frozenset[str]:
+    """The shared libraries that a trusted system binary needs."""
+    done = subprocess.run(["ldd", binary], capture_output=True, text=True, timeout=10)
+    return frozenset(re.findall(r"(?:=> |^\s+)(/\S+) \(0x", done.stdout, re.MULTILINE))
+
+
+@functools.cache
+def _tools() -> tuple[str, str]:
+    if sys.platform != "linux":
+        raise SandboxUnavailable("The sandbox needs Linux.")
+    found = [shutil.which(name, path=SYSTEM_PATH) for name in ("bwrap", "prlimit")]
+    if not all(found):
+        raise SandboxUnavailable(
+            "bubblewrap and prlimit are required. On Debian or Ubuntu: sudo apt install bubblewrap util-linux"
+        )
+    return found[0], found[1]
+
+
+def _read_only(paths) -> list[str]:
+    arguments = []
+    for path in sorted(paths):
+        arguments += ["--ro-bind", os.path.realpath(path), path]
+    return arguments
+
+
+@functools.cache
+def _python_mounts() -> tuple[str, tuple[str, ...]]:
+    """The interpreter, its standard library and the libraries of its extension modules."""
+    # A virtual environment points to the real interpreter.
+    python = os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable)
+    stdlib = Path(sysconfig.get_path("stdlib", vars={"installed_base": sys.base_prefix}))
+    libraries = set(_libraries(python))
+    for module in (stdlib / "lib-dynload").glob("*.so"):
+        libraries |= _libraries(str(module))
+    arguments = _read_only({python, *libraries}) + ["--ro-bind", str(stdlib), str(stdlib)]
+    # Installed packages are not part of the standard library.
+    for name in ("site-packages", "dist-packages"):
+        if (stdlib / name).is_dir():
+            arguments += ["--tmpfs", str(stdlib / name)]
+    return python, tuple(arguments)
+
+
+def _limit_arguments(limits: ResourceLimits) -> list[str]:
+    memory = limits.max_memory_mb * 1024 * 1024
+    return [
+        # The first process of a PID namespace ignores the soft limit's signal, so
+        # both limits are the same and the kernel ends the process.
+        f"--cpu={limits.max_cpu_time}",
+        f"--as={memory}",
+        f"--fsize={limits.max_file_size}",
+        "--core=0",
+        "--nofile=64",
+    ]
+
+
+def _run(mounts: list[str], command: list[str], stdin: bytes, limits: ResourceLimits) -> SandboxOutcome:
+    bwrap, prlimit = _tools()
+    try:
+        program = seccomp_filter.build()
+    except NotImplementedError as e:
+        raise SandboxUnavailable(str(e)) from e
+
+    with tempfile.TemporaryFile() as seccomp_file, tempfile.TemporaryFile() as stdin_file:
+        seccomp_file.write(program)
+        seccomp_file.seek(0)
+        stdin_file.write(stdin)
+        stdin_file.seek(0)
+        info_read, info_write = os.pipe()
+        arguments = [
+            prlimit, *_limit_arguments(limits), bwrap,
+            "--unshare-all", "--unshare-user", "--disable-userns",
+            # Without this, bubblewrap exits before it collects the program's CPU usage.
+            "--as-pid-1", "--info-fd", str(info_write),
+            "--uid", "65534", "--gid", "65534", "--hostname", "sandbox",
+            "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv",
+            "--setenv", "PATH", "/bin", "--setenv", "HOME", "/work",
+            "--setenv", "LANG", "C.UTF-8", "--setenv", "TZ", "UTC",
+            *mounts,
+            "--ro-bind", str(HERE / "sandbox_root" / "passwd"), "/etc/passwd",
+            "--ro-bind", str(HERE / "sandbox_root" / "group"), "/etc/group",
+            "--proc", "/proc", "--dev", "/dev",
+            "--size", str(SCRATCH_BYTES), "--tmpfs", "/tmp",  # noqa: S108
+            "--size", str(SCRATCH_BYTES), "--tmpfs", "/work", "--chdir", "/work",
+            # Everything outside the directories in memory is read-only.
+            "--remount-ro", "/",
+            "--seccomp", str(seccomp_file.fileno()),
+            "--", *command,
+        ]  # fmt: skip
+        started = time.monotonic()
+        try:
+            process = subprocess.Popen(
+                arguments,
+                stdin=stdin_file,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                pass_fds=[seccomp_file.fileno(), info_write],
+                env={},
+                start_new_session=True,
+            )
+        finally:
+            os.close(info_write)
+        return _supervise(process, limits, started, info_read)
+
+
+class _PeakMemory:
+    """Samples the program's memory from outside, so that the program cannot forge it."""
+
+    def __init__(self, info_fd: int):
+        with os.fdopen(info_fd, "rb") as f:
+            info = f.read()  # ends when bubblewrap has started the program, or has failed
+        self._status = f"/proc/{json.loads(info)['child-pid']}/status" if info else None
+        self.megabytes = 0.0
+
+    def sample(self) -> None:
+        if self._status is None:
+            return
+        try:
+            with open(self._status, encoding="ascii", errors="replace") as f:
+                found = re.search(r"^VmHWM:\s+(\d+) kB", f.read(), re.MULTILINE)
+        except OSError:
+            return  # it has ended
+        if found:
+            self.megabytes = max(self.megabytes, int(found[1]) / 1024)
+
+
+def _supervise(
+    process: subprocess.Popen, limits: ResourceLimits, started: float, info_fd: int
+) -> SandboxOutcome:
+    """Collect a bounded amount of output and stop the sandbox at any limit."""
+    deadline = started + limits.max_wall_time
+    memory = _PeakMemory(info_fd)
+    output = {process.stdout: bytearray(), process.stderr: bytearray()}
+    stopped_by = None
+    with selectors.DefaultSelector() as selector:
+        for stream in output:
+            selector.register(stream, selectors.EVENT_READ)
+        while selector.get_map() and stopped_by is None:
+            ready = selector.select(SAMPLE_SECONDS)
+            memory.sample()
+            if time.monotonic() >= deadline:
+                stopped_by = "time"
+            for key, _ in ready:
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                output[key.fileobj] += chunk
+                if len(output[key.fileobj]) > limits.max_output_bytes:
+                    stopped_by = "output"
+    if stopped_by is None:
+        # A program can close its output and keep running.
+        while (done := os.wait4(process.pid, os.WNOHANG))[0] == 0:
+            if time.monotonic() >= deadline:
+                stopped_by = "time"
+                break
+            memory.sample()
+            time.sleep(0.005)
+    if stopped_by is not None:
+        # bubblewrap dies, and --die-with-parent then ends everything inside.
+        os.killpg(process.pid, signal.SIGKILL)
+        done = os.wait4(process.pid, 0)
+    _, status, used = done
+    process.returncode = os.waitstatus_to_exitcode(status)
+    process.stdout.close()
+    process.stderr.close()
+
+    cpu_time = used.ru_utime + used.ru_stime
+    # The kernel ends a program at its CPU limit with SIGKILL, reported as 128 + 9.
+    killed = process.returncode == 128 + signal.SIGKILL
+    if stopped_by is None and killed and cpu_time >= limits.max_cpu_time - 0.1:
+        stopped_by = "cpu"
+    reasons = {
+        "time": f"Ran longer than {limits.max_wall_time} seconds",
+        "cpu": f"Used more than {limits.max_cpu_time} seconds of CPU time",
+        "output": f"Wrote more than {limits.max_output_bytes} bytes of output",
+    }
+    stdout, stderr = (bytes(b[: limits.max_output_bytes]) for b in output.values())
+    return SandboxOutcome(
+        returncode=process.returncode,
+        stdout=stdout.decode("utf-8", "replace"),
+        stderr=stderr.decode("utf-8", "replace"),
+        stopped_by=stopped_by,
+        usage=ResourceUsage(
+            cpu_time=cpu_time,
+            memory_peak_mb=memory.megabytes,
+            wall_time=time.monotonic() - started,
+            output_bytes=len(output[process.stdout]),
+            was_killed=stopped_by is not None,
+            kill_reason=reasons.get(stopped_by),
+        ),
+    )
+
+
+def run_python(
+    code: str,
+    mode: str,
+    limits: ResourceLimits,
+    allowed_modules: list[str],
+    allowed_builtins: list[str],
+) -> SandboxOutcome:
+    """Run code with the limited builtins of sandbox_runner.py."""
+    job = {
+        "code": code,
+        "mode": mode,
+        "allowed_modules": allowed_modules,
+        "allowed_builtins": allowed_builtins,
+    }
+    runner = (HERE / "sandbox_runner.py").read_text(encoding="utf-8")
+    return _run_interpreter(runner, json.dumps(job).encode(), limits)
+
+
+def run_unrestricted_python(code: str, limits: ResourceLimits) -> SandboxOutcome:
+    """Run code with full Python. The tests use this to attack the sandbox itself."""
+    return _run_interpreter(code, b"", limits)
+
+
+def _run_interpreter(source: str, stdin: bytes, limits: ResourceLimits) -> SandboxOutcome:
+    require_isolation()
+    python, mounts = _python_mounts()
+    return _run(list(mounts), [python, "-I", "-S", "-B", "-c", source], stdin, limits)
+
+
+def run_command(argv: list[str], limits: ResourceLimits) -> SandboxOutcome:
+    """Run one system command. Only that command exists inside the sandbox."""
+    require_isolation()
+    name = argv[0]
+    binary = shutil.which(name, path=SYSTEM_PATH) if "/" not in name else None
+    if binary is None:
+        raise FileNotFoundError(name)
+    real = os.path.realpath(binary)
+    mounts = ["--ro-bind", real, f"/bin/{name}", *_read_only(_libraries(real))]
+    return _run(mounts, [f"/bin/{name}", *argv[1:]], b"", limits)
+
+
+_PROBE = """
+import os, socket
+assert os.getpid() == 1 and os.getuid() == 65534
+assert not os.path.exists("/home") and not os.path.exists("/bin/sh")
+for blocked in (socket.socket, os.fork):
+    try:
+        blocked()
+    except PermissionError:
+        continue
+    raise SystemExit("a blocked call worked")
+print("isolated")
+"""
+
+
+@functools.cache
+def require_isolation() -> None:
+    """Check once, from the inside, that the sandbox really isolates."""
+    python, mounts = _python_mounts()
+    outcome = _run(
+        list(mounts), [python, "-I", "-S", "-B", "-c", _PROBE], b"", ResourceLimits(max_memory_mb=256)
+    )
+    if outcome.returncode != 0 or outcome.stdout.strip() != "isolated":
+        raise SandboxUnavailable(
+            f"The sandbox self-test failed: {outcome.stderr.strip() or outcome.stdout.strip()}\n"
+            "On Ubuntu 23.10 or later, AppArmor may block user namespaces. See the README."
+        )
