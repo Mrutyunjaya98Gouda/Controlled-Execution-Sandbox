@@ -15,12 +15,11 @@ Special commands:
 """
 
 import os
+import re
 import sys
-import json
-import time
-import textwrap
 
-from sandbox_engine import SandboxEngine, ExecutionResult
+from sandbox_engine import ExecutionResult, SandboxEngine
+from security_policy import PolicyError
 
 
 # ─── ANSI Color Codes ────────────────────────────────────────
@@ -61,6 +60,19 @@ def c(text: str, color: str) -> str:
     return f"{color}{text}{Colors.RESET}"
 
 
+# Control characters, characters that change the reading direction, and half pairs.
+_UNPRINTABLE = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
+
+
+def plain(text: str) -> str:
+    """Show control characters as text.
+
+    A terminal obeys them. A sandboxed program could otherwise rewrite the screen,
+    or put text on the clipboard of the person who runs it.
+    """
+    return _UNPRINTABLE.sub(lambda m: "    " if m[0] == "\t" else ascii(m[0])[1:-1], text)
+
+
 # ─── Banner ─────────────────────────────────────────────────
 BANNER = f"""
 {Colors.CYAN}{Colors.BOLD}╔══════════════════════════════════════════════════════════════════╗
@@ -76,8 +88,8 @@ BANNER = f"""
 ║   {Colors.RED}╚═╗├─┤│││ ││├┴┐│ │┌┴┬┘                                       {Colors.CYAN}║
 ║   {Colors.RED}╚═╝┴ ┴┘└┘─┴┘└─┘└─┘┴ └─                                       {Colors.CYAN}║
 ║                                                                  ║
-║   {Colors.WHITE}Industry-Grade Controlled Execution Environment              {Colors.CYAN}║
-║   {Colors.GRAY}6-Layer Security Pipeline │ OS-Level Isolation               {Colors.CYAN}║
+║   {Colors.WHITE}Controlled Execution Sandbox                                {Colors.CYAN}║
+║   {Colors.GRAY}Checks before running │ Isolated with bubblewrap             {Colors.CYAN}║
 ║   {Colors.GRAY}Real-Time Monitoring │ Comprehensive Audit Logging          {Colors.CYAN}║
 ║                                                                  ║
 ╚══════════════════════════════════════════════════════════════════╝{Colors.RESET}
@@ -150,7 +162,10 @@ class SandboxCLI:
 
             # Execute through the sandbox
             self.command_count += 1
-            self._execute_and_display(user_input)
+            try:
+                self._execute_and_display(user_input)
+            except KeyboardInterrupt:
+                print(f"\n  {Colors.YELLOW}Stopped{Colors.RESET}\n")
 
     def _handle_special_command(self, cmd: str):
         """Handle special / commands."""
@@ -198,7 +213,7 @@ class SandboxCLI:
         print(f"  {Colors.DIM}{'─' * 55}{Colors.RESET}")
 
         if result.output:
-            for line in result.output.split('\n'):
+            for line in plain(result.output).split('\n'):
                 print(f"  {Colors.WHITE}{line}{Colors.RESET}")
 
         if result.resource_usage:
@@ -212,12 +227,12 @@ class SandboxCLI:
         print(f"  {Colors.DIM}{'─' * 55}{Colors.RESET}")
 
         if result.error:
-            print(f"  {Colors.YELLOW}{result.error}{Colors.RESET}")
+            print(f"  {Colors.YELLOW}{plain(result.error)}{Colors.RESET}")
 
         if result.violations:
             print(f"  {Colors.DIM}{'─' * 55}{Colors.RESET}")
             for v in result.violations:
-                print(f"  {Colors.YELLOW}⚡ {v}{Colors.RESET}")
+                print(f"  {Colors.YELLOW}⚡ {plain(v)}{Colors.RESET}")
 
     def _display_blocked(self, result: ExecutionResult):
         """Display a blocked execution attempt."""
@@ -225,13 +240,13 @@ class SandboxCLI:
         print(f"  {Colors.DIM}{'─' * 55}{Colors.RESET}")
 
         if result.error:
-            print(f"  {Colors.RED}{result.error}{Colors.RESET}")
+            print(f"  {Colors.RED}{plain(result.error)}{Colors.RESET}")
 
         if result.violations:
             print(f"  {Colors.DIM}{'─' * 55}{Colors.RESET}")
             print(f"  {Colors.RED}{Colors.BOLD}Security Violations:{Colors.RESET}")
             for v in result.violations:
-                print(f"  {Colors.RED}  🚫 {v}{Colors.RESET}")
+                print(f"  {Colors.RED}  🚫 {plain(v)}{Colors.RESET}")
 
         if result.security_report:
             findings = result.security_report.get("findings", [])
@@ -246,7 +261,7 @@ class SandboxCLI:
                         "CRITICAL": Colors.RED,
                         "BLOCKED": Colors.BG_RED + Colors.WHITE,
                     }.get(sev, Colors.WHITE)
-                    print(f"  {sev_color}  [{sev}]{Colors.RESET} {f.get('description', '')}")
+                    print(f"  {sev_color}  [{sev}]{Colors.RESET} {plain(f.get('description', ''))}")
                 if len(findings) > 5:
                     print(f"  {Colors.DIM}  ... and {len(findings) - 5} more{Colors.RESET}")
 
@@ -262,7 +277,6 @@ class SandboxCLI:
         audit = stats.get("audit", {})
         print(f"\n  {Colors.GREEN}✓ Allowed:{Colors.RESET}  {audit.get('total_allowed', 0)}")
         print(f"  {Colors.RED}✗ Blocked:{Colors.RESET}  {audit.get('total_blocked', 0)}")
-        print(f"  {Colors.YELLOW}⚠ Warnings:{Colors.RESET} {audit.get('total_warnings', 0)}")
 
         analyzer = stats.get("analyzer", {})
         print(f"\n  {Colors.BOLD}Static Analysis:{Colors.RESET}")
@@ -287,7 +301,7 @@ class SandboxCLI:
                 verdict = entry.get("verdict", "?")
                 v_color = Colors.GREEN if verdict == "ALLOWED" else Colors.RED
                 ts = entry.get("timestamp", "")[:19]
-                inp = entry.get("input_text", "")[:40]
+                inp = plain(entry.get("input_text", "")[:40].replace("\n", " "))
                 dur = entry.get("duration_ms", 0)
                 print(
                     f"  {Colors.DIM}{ts}{Colors.RESET} "
@@ -315,7 +329,7 @@ class SandboxCLI:
         print(f"    CPU time:  {limits.get('max_cpu_time_seconds', '?')}s")
         print(f"    Memory:    {limits.get('max_memory_mb', '?')} MB")
         print(f"    Output:    {limits.get('max_output_bytes', '?')} bytes")
-        print(f"    Processes: {limits.get('max_processes', '?')}")
+        print(f"    Elapsed:   {limits.get('max_wall_time_seconds', '?')}s")
         print()
 
     def _cmd_clear(self):
@@ -340,9 +354,14 @@ class SandboxCLI:
 
 def main():
     """Entry point for the CLI."""
-    cli = SandboxCLI()
+    try:
+        cli = SandboxCLI()
+    except PolicyError as e:
+        print(e, file=sys.stderr)
+        return 1
     cli.run()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

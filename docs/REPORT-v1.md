@@ -1,3 +1,5 @@
+> **This report describes version 1.** Version 1 had no real isolation, and section 3.1 overstates what it stopped. Version 2 runs all code in a Linux sandbox. See the [README](../README.md) and the [attack results](ESCAPE_MATRIX.md).
+
 # Controlled Execution Sandbox — Technical Report
 
 ## 1. Introduction and Design Approach

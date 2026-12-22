@@ -11,10 +11,18 @@ usage event is logged with timestamps and session context.
 
 import json
 import os
+import sys
+import threading
 import time
-from dataclasses import dataclass, field, asdict
+from collections import deque
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Optional, Any
+from typing import Optional
+
+
+def _open_private(path: str, flags: int) -> int:
+    """The log holds what people typed, so only its owner may read it."""
+    return os.open(path, flags, 0o600)
 
 
 @dataclass
@@ -22,10 +30,10 @@ class AuditEntry:
     """A single audit log entry."""
     timestamp: str
     session_id: str
-    event_type: str  # EXECUTION, BLOCK, WARNING, ERROR, SYSTEM
+    event_type: str  # EXECUTION or BLOCK
     input_text: str
     input_type: str
-    verdict: str  # ALLOWED, BLOCKED, ERROR
+    verdict: str  # ALLOWED or BLOCKED
     severity: str
     details: dict = field(default_factory=dict)
     resource_usage: Optional[dict] = None
@@ -45,27 +53,27 @@ class AuditLogger:
     - JSON Lines (JSONL) log format for easy parsing
     - Session-level statistics
     - Log retrieval and filtering
-    - Automatic log rotation (configurable max size)
+    - Bounded size: the newest entries in memory, and two files on disk
     """
 
-    def __init__(self, log_dir: Optional[str] = None, max_entries: int = 10000):
+    def __init__(self, log_dir: Optional[str] = None, max_entries: int = 10_000,
+                 max_bytes: int = 10 * 1024 * 1024):
         if log_dir is None:
             log_dir = os.path.join(os.path.dirname(__file__), "logs")
-        os.makedirs(log_dir, exist_ok=True)
+        os.makedirs(log_dir, mode=0o700, exist_ok=True)
 
         self.log_dir = log_dir
         self.log_file = os.path.join(log_dir, "audit_log.jsonl")
-        self.max_entries = max_entries
+        self.max_bytes = max_bytes
+        self._lock = threading.Lock()
         self.session_id = self._generate_session_id()
-        self._session_entries: list[AuditEntry] = []
+        self._session_entries: deque[AuditEntry] = deque(maxlen=max_entries)
 
         # Session statistics
         self._stats = {
             "session_start": datetime.now(timezone.utc).isoformat(),
             "total_executions": 0,
             "total_blocked": 0,
-            "total_warnings": 0,
-            "total_errors": 0,
             "total_allowed": 0,
         }
 
@@ -91,18 +99,13 @@ class AuditLogger:
         Writes to both in-memory session log and persistent JSONL file.
         """
         entry.session_id = self.session_id
-        self._session_entries.append(entry)
-
-        # Update stats
-        self._stats["total_executions"] += 1
-        if entry.verdict == "BLOCKED":
-            self._stats["total_blocked"] += 1
-        elif entry.verdict == "ALLOWED":
-            self._stats["total_allowed"] += 1
-        if entry.event_type == "WARNING":
-            self._stats["total_warnings"] += 1
-        if entry.event_type == "ERROR":
-            self._stats["total_errors"] += 1
+        with self._lock:
+            self._session_entries.append(entry)
+            self._stats["total_executions"] += 1
+            if entry.verdict == "BLOCKED":
+                self._stats["total_blocked"] += 1
+            elif entry.verdict == "ALLOWED":
+                self._stats["total_allowed"] += 1
 
         # Write to JSONL file
         self._write_entry(entry)
@@ -139,37 +142,44 @@ class AuditLogger:
 
     def _write_entry(self, entry: AuditEntry):
         """Write an entry to the JSONL log file."""
+        line = json.dumps(entry.to_dict(), default=str) + "\n"
         try:
-            with open(self.log_file, 'a') as f:
-                f.write(json.dumps(entry.to_dict(), default=str) + '\n')
+            with self._lock:
+                if os.path.exists(self.log_file) and os.path.getsize(self.log_file) > self.max_bytes:
+                    os.replace(self.log_file, self.log_file + ".1")
+                with open(self.log_file, "a", encoding="utf-8", opener=_open_private) as f:
+                    os.fchmod(f.fileno(), 0o600)  # an older version let every user read it
+                    f.write(line)
         except OSError as e:
-            print(f"[AUDIT] Failed to write log: {e}")
+            print(f"[AUDIT] Failed to write log: {e}", file=sys.stderr)
 
     def get_session_logs(self, limit: int = 100) -> list[dict]:
         """Get recent log entries from this session."""
-        entries = self._session_entries[-limit:]
-        return [e.to_dict() for e in entries]
+        return [e.to_dict() for e in self._entries()[-limit:]]
 
     def get_all_logs(self, limit: int = 100) -> list[dict]:
         """Read log entries from the persistent log file."""
-        entries = []
         try:
-            if os.path.exists(self.log_file):
-                with open(self.log_file, 'r') as f:
-                    lines = f.readlines()
-                    for line in lines[-limit:]:
-                        try:
-                            entries.append(json.loads(line.strip()))
-                        except json.JSONDecodeError:
-                            continue
+            with open(self.log_file, encoding="utf-8") as f:
+                lines = deque(f, maxlen=limit)
         except OSError:
-            pass
+            return []
+        entries = []
+        for line in lines:
+            try:
+                entries.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
         return entries
+
+    def _entries(self) -> list[AuditEntry]:
+        with self._lock:
+            return list(self._session_entries)
 
     def get_violations_summary(self) -> dict:
         """Get a summary of all violations in this session."""
         violations = {}
-        for entry in self._session_entries:
+        for entry in self._entries():
             for v in entry.violations:
                 violations[v] = violations.get(v, 0) + 1
 
@@ -188,8 +198,6 @@ class AuditLogger:
             "session_start": datetime.now(timezone.utc).isoformat(),
             "total_executions": 0,
             "total_blocked": 0,
-            "total_warnings": 0,
-            "total_errors": 0,
             "total_allowed": 0,
         }
 
@@ -205,10 +213,10 @@ class AuditLogger:
             "session_id": self.session_id,
             "stats": self.stats,
             "violations_summary": self.get_violations_summary(),
-            "entries": [e.to_dict() for e in self._session_entries],
+            "entries": [e.to_dict() for e in self._entries()],
         }
 
-        with open(filepath, 'w') as f:
+        with open(filepath, 'w', encoding='utf-8', opener=_open_private) as f:
             json.dump(data, f, indent=2, default=str)
 
         return filepath

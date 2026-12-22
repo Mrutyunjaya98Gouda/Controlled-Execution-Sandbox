@@ -7,19 +7,19 @@ complete 6-layer security pipeline and returns structured results.
 Pipeline: Input → Parse → Analyze → Policy → Execute → Log
 """
 
-import subprocess
-import sys
+import shlex
 import time
-import textwrap
 from dataclasses import dataclass, field
 from typing import Optional
 
-from input_parser import InputParser, InputType, ParsedInput
-from static_analyzer import StaticAnalyzer, SecurityReport, Severity
-from security_policy import SecurityPolicy, PolicyVerdict
-from filesystem_guard import FilesystemGuard
-from resource_monitor import ResourceMonitor, ResourceLimits, ResourceUsage
+import isolation
 from audit_logger import AuditLogger
+from filesystem_guard import FilesystemGuard
+from input_parser import InputParser, InputType, ParsedInput
+from isolation import SandboxUnavailable
+from resource_monitor import ResourceMonitor
+from security_policy import SecurityPolicy
+from static_analyzer import StaticAnalyzer
 
 
 @dataclass
@@ -52,8 +52,8 @@ class SandboxEngine:
     5. ResourceMonitor — enforce execution limits
     6. AuditLogger — record everything
 
-    Execution is performed in an isolated subprocess with OS-level
-    resource constraints (rlimit).
+    Layers 1 to 4 reject bad input early and explain why. They can be bypassed, so
+    execution always happens inside the sandbox of isolation.py.
     """
 
     def __init__(self, config_path: Optional[str] = None):
@@ -63,15 +63,7 @@ class SandboxEngine:
         self.fs_guard = FilesystemGuard()
         self.audit = AuditLogger()
 
-        # Configure resource limits from policy
-        limits_config = self.policy.get_resource_limits()
-        self.resource_limits = ResourceLimits(
-            max_cpu_time=limits_config.get("max_cpu_time_seconds", 5),
-            max_memory_mb=limits_config.get("max_memory_mb", 50),
-            max_output_bytes=limits_config.get("max_output_bytes", 10240),
-            max_processes=limits_config.get("max_processes", 1),
-            max_file_size=limits_config.get("max_file_size_bytes", 0),
-        )
+        self.resource_limits = self.policy.limits
         self.monitor = ResourceMonitor(self.resource_limits)
 
     @property
@@ -97,8 +89,22 @@ class SandboxEngine:
             ExecutionResult with complete details.
         """
         start_time = time.monotonic()
-        violations = []
+        try:
+            return self._execute(user_input, start_time)
+        except (RecursionError, MemoryError):
+            # The checks run in this process, and Python's parser has a depth limit.
+            result = ExecutionResult(
+                success=False,
+                allowed=False,
+                input_type=InputType.UNKNOWN.value,
+                error="BLOCKED: The input is nested too deeply to be checked",
+                violations=["TOO_DEEPLY_NESTED"],
+                execution_time_ms=self._elapsed_ms(start_time),
+            )
+            self._log_result(user_input, None, result)
+            return result
 
+    def _execute(self, user_input: str, start_time: float) -> ExecutionResult:
         # ─── Layer 1: Parse & Classify ───────────────────────
         parsed = self.parser.parse(user_input)
 
@@ -223,8 +229,7 @@ class SandboxEngine:
             return result
 
         # ─── Layer 4: Filesystem Check ───────────────────────
-        paths = self.fs_guard.extract_paths_from_code(command)
-        for path in paths:
+        for path in self.fs_guard.extract_paths_from_command(shlex.split(command)):
             path_verdict = self.fs_guard.validate_path(path)
             if not path_verdict.allowed:
                 violations.append(f"FS_ACCESS: {path_verdict.reason}")
@@ -241,7 +246,7 @@ class SandboxEngine:
                 return result
 
         # ─── Layer 5: Sandboxed Execution ────────────────────
-        exec_result = self._run_shell_sandboxed(command)
+        exec_result = self._run_shell_sandboxed(shlex.split(command))
 
         result = ExecutionResult(
             success=exec_result["success"],
@@ -258,275 +263,59 @@ class SandboxEngine:
         return result
 
     def _run_python_sandboxed(self, code: str, mode: str) -> dict:
-        """
-        Execute Python code in an isolated subprocess with resource limits.
-
-        The code runs in a child process with:
-        - rlimit constraints (CPU, memory, file size, processes)
-        - Watchdog timeout
-        - Restricted builtins
-        - Output size limits
-        """
-        # Build the restricted execution wrapper
-        wrapper = self._build_python_wrapper(code, mode)
-
-        try:
-            process = subprocess.Popen(
-                [sys.executable, "-c", wrapper],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                preexec_fn=self.monitor.get_preexec_fn(),
-                cwd=self.fs_guard.allowed_dirs[0] if self.fs_guard.allowed_dirs else "/tmp",
-                env={"PATH": ""},  # Minimal environment
+        """Run Python code in the isolated environment of isolation.py."""
+        rules = self.policy.config["python"]
+        return self._run_isolated(
+            lambda: isolation.run_python(
+                code,
+                mode,
+                self.resource_limits,
+                rules["allowed_modules"],
+                rules["allowed_builtins"],
             )
-
-            # Start watchdog
-            watchdog = self.monitor.create_watchdog(process.pid)
-            watchdog.start()
-
-            # Wait for completion
-            stdout, stderr = process.communicate(
-                timeout=self.resource_limits.max_cpu_time * 2
-            )
-
-            # Stop watchdog
-            watchdog.stop()
-
-            # Check output size
-            output_ok, output_msg = self.monitor.check_output_size(stdout)
-
-            # Record resource usage
-            usage = ResourceUsage(
-                wall_time=0,  # Calculated from wrapper
-                output_bytes=len(stdout),
-                was_killed=watchdog.killed or process.returncode == -9,
-                kill_reason=watchdog.kill_reason if watchdog.killed else None,
-            )
-            self.monitor.record_execution(usage)
-
-            if watchdog.killed:
-                return {
-                    "success": False,
-                    "error": f"Process killed: {watchdog.kill_reason}",
-                    "resource_usage": usage.to_dict(),
-                    "violations": [f"RESOURCE_LIMIT: {watchdog.kill_reason}"],
-                }
-
-            if process.returncode == -9:  # SIGKILL from rlimit
-                return {
-                    "success": False,
-                    "error": "Process killed by OS: resource limit exceeded (CPU or memory)",
-                    "resource_usage": usage.to_dict(),
-                    "violations": ["RESOURCE_LIMIT: OS killed process (rlimit exceeded)"],
-                }
-
-            if not output_ok:
-                return {
-                    "success": False,
-                    "output": stdout.decode('utf-8', errors='replace')[:500] + "...[TRUNCATED]",
-                    "error": output_msg,
-                    "resource_usage": usage.to_dict(),
-                    "violations": [f"OUTPUT_LIMIT: {output_msg}"],
-                }
-
-            output = stdout.decode('utf-8', errors='replace').strip()
-            error = stderr.decode('utf-8', errors='replace').strip()
-
-            if process.returncode != 0:
-                # Clean up the error message
-                error_clean = self._clean_python_error(error)
-                return {
-                    "success": False,
-                    "error": error_clean or "Execution failed",
-                    "resource_usage": usage.to_dict(),
-                    "violations": [],
-                }
-
-            return {
-                "success": True,
-                "output": output if output else "(no output)",
-                "resource_usage": usage.to_dict(),
-                "violations": [],
-            }
-
-        except subprocess.TimeoutExpired:
-            # Kill entire process group to catch any children
-            try:
-                import os as _os, signal as _sig
-                _os.killpg(_os.getpgid(process.pid), _sig.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError):
-                process.kill()
-            process.wait()  # Reap zombie process
-            return {
-                "success": False,
-                "error": f"Execution timed out after {self.resource_limits.max_cpu_time * 2}s",
-                "violations": ["TIMEOUT: Execution exceeded time limit"],
-            }
-        except Exception as e:
-            return {
-                "success": False,
-                "error": f"Execution error: {str(e)}",
-                "violations": [f"EXEC_ERROR: {str(e)}"],
-            }
-
-    def _run_shell_sandboxed(self, command: str) -> dict:
-        """Execute a shell command in an isolated subprocess."""
-        tokens = command.split()
-
-        try:
-            process = subprocess.Popen(
-                tokens,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                preexec_fn=self.monitor.get_preexec_fn(),
-                cwd=self.fs_guard.allowed_dirs[0] if self.fs_guard.allowed_dirs else "/tmp",
-                env={"PATH": "/usr/bin:/bin"},  # Minimal PATH
-            )
-
-            watchdog = self.monitor.create_watchdog(process.pid)
-            watchdog.start()
-
-            stdout, stderr = process.communicate(
-                timeout=self.resource_limits.max_cpu_time * 2
-            )
-
-            watchdog.stop()
-
-            output_ok, output_msg = self.monitor.check_output_size(stdout)
-
-            usage = ResourceUsage(
-                output_bytes=len(stdout),
-                was_killed=watchdog.killed or process.returncode == -9,
-                kill_reason=watchdog.kill_reason if watchdog.killed else None,
-            )
-            self.monitor.record_execution(usage)
-
-            if watchdog.killed:
-                return {
-                    "success": False,
-                    "error": f"Process killed: {watchdog.kill_reason}",
-                    "resource_usage": usage.to_dict(),
-                    "violations": [f"RESOURCE_LIMIT: {watchdog.kill_reason}"],
-                }
-
-            if not output_ok:
-                return {
-                    "success": False,
-                    "output": stdout.decode('utf-8', errors='replace')[:500] + "...[TRUNCATED]",
-                    "error": output_msg,
-                    "resource_usage": usage.to_dict(),
-                    "violations": [f"OUTPUT_LIMIT: {output_msg}"],
-                }
-
-            output = stdout.decode('utf-8', errors='replace').strip()
-            error = stderr.decode('utf-8', errors='replace').strip()
-
-            return {
-                "success": process.returncode == 0,
-                "output": output if output else "(no output)",
-                "error": error if error else None,
-                "resource_usage": usage.to_dict(),
-                "violations": [],
-            }
-
-        except subprocess.TimeoutExpired:
-            try:
-                import os as _os, signal as _sig
-                _os.killpg(_os.getpgid(process.pid), _sig.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError):
-                process.kill()
-            process.wait()
-            return {
-                "success": False,
-                "error": f"Command timed out after {self.resource_limits.max_cpu_time * 2}s",
-                "violations": ["TIMEOUT: Command exceeded time limit"],
-            }
-        except FileNotFoundError:
-            return {
-                "success": False,
-                "error": f"Command not found: {tokens[0]}",
-                "violations": [],
-            }
-        except Exception as e:
-            return {
-                "success": False,
-                "error": f"Execution error: {str(e)}",
-                "violations": [f"EXEC_ERROR: {str(e)}"],
-            }
-
-    def _build_python_wrapper(self, code: str, mode: str) -> str:
-        """
-        Build a Python wrapper script that executes user code
-        with restricted builtins in the child process.
-        """
-        safe_builtins_list = self.policy.config.get("python", {}).get(
-            "allowed_builtins",
-            ["print", "len", "range", "int", "float", "str", "bool",
-             "list", "tuple", "dict", "set", "frozenset",
-             "sorted", "reversed", "enumerate", "zip",
-             "map", "filter", "sum", "min", "max", "abs", "round",
-             "pow", "divmod", "isinstance", "issubclass",
-             "hasattr", "id", "hash", "repr", "format",
-             "chr", "ord", "hex", "oct", "bin",
-             "any", "all", "iter", "next", "slice",
-             "complex", "bytes", "bytearray",
-             "type", "callable", "super", "property",
-             "staticmethod", "classmethod", "object"]
         )
 
-        escaped_code = (code
-            .replace("\\", "\\\\")
-            .replace("'", "\\'")
-            .replace("\n", "\\n")
-            .replace("\r", "\\r")
-            .replace("\t", "\\t")
-        )
+    def _run_shell_sandboxed(self, argv: list[str]) -> dict:
+        """Run one command in the isolated environment of isolation.py."""
+        return self._run_isolated(lambda: isolation.run_command(argv, self.resource_limits))
 
-        wrapper = textwrap.dedent(f"""\
-        import builtins as _builtins
-
-        _SAFE_BUILTINS = {{{', '.join(f'"{b}": _builtins.{b}' for b in safe_builtins_list if hasattr(__builtins__ if isinstance(__builtins__, dict) else type(__builtins__), b) or True)}}}
-        _SAFE_BUILTINS['__build_class__'] = _builtins.__build_class__
-        _SAFE_BUILTINS['__name__'] = '__sandbox__'
-
-        _restricted_globals = {{'__builtins__': _SAFE_BUILTINS}}
-
-        _code = '{escaped_code}'
-
+    def _run_isolated(self, run) -> dict:
         try:
-            if '{mode}' == 'eval':
-                _result = eval(_code, _restricted_globals)
-                if _result is not None:
-                    print(repr(_result))
-            else:
-                exec(_code, _restricted_globals)
-        except NameError as e:
-            import sys
-            print(f"SecurityError: {{e}} — this function/module is not available in the sandbox", file=sys.stderr)
-            sys.exit(1)
-        except Exception as e:
-            import sys
-            print(f"{{type(e).__name__}}: {{e}}", file=sys.stderr)
-            sys.exit(1)
-        """)
-        return wrapper
+            outcome = run()
+        except FileNotFoundError as e:
+            return {"success": False, "error": f"Command not found: {e}"}
+        except SandboxUnavailable as e:
+            # Never fall back to running the input without isolation.
+            return {
+                "success": False,
+                "error": f"Nothing was executed: {e}",
+                "violations": ["SANDBOX_UNAVAILABLE"],
+            }
+        self.monitor.record_execution(outcome.usage)
+        result = {
+            "success": outcome.returncode == 0 and outcome.stopped_by is None,
+            "output": outcome.stdout.strip() or "(no output)",
+            "error": self._clean_error(outcome.stderr) or None,
+            "resource_usage": outcome.usage.to_dict(),
+        }
+        if outcome.stopped_by is not None:
+            result["error"] = outcome.usage.kill_reason
+            result["violations"] = [f"RESOURCE_LIMIT: {outcome.usage.kill_reason}"]
+        elif not result["success"] and result["error"] is None:
+            result["error"] = f"The program ended with status {outcome.returncode}"
+        return result
 
     @staticmethod
-    def _clean_python_error(error: str) -> str:
-        """Clean up Python error messages from the subprocess."""
-        lines = error.strip().split('\n')
-        # Return the last meaningful line (usually the actual error)
-        for line in reversed(lines):
-            line = line.strip()
-            if line and not line.startswith('File "<string>"'):
-                return line
-        return error.strip()
+    def _clean_error(error: str) -> str:
+        """Keep the last line of a Python traceback, which names the error."""
+        lines = [line for line in error.strip().splitlines() if line.strip()]
+        return lines[-1] if lines and lines[0].startswith("Traceback") else "\n".join(lines)
 
-    def _log_result(self, raw_input: str, parsed: ParsedInput, result: ExecutionResult):
+    def _log_result(self, raw_input: str, parsed: Optional[ParsedInput], result: ExecutionResult):
         """Log the execution result to the audit log."""
         self.audit.log_execution(
             input_text=raw_input,
-            input_type=parsed.input_type.value,
+            input_type=result.input_type,
             verdict="ALLOWED" if result.allowed else "BLOCKED",
             severity=result.policy_verdict.get("severity", "INFO") if result.policy_verdict else "INFO",
             result=result.output,

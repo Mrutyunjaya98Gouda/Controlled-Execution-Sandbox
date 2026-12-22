@@ -1,142 +1,107 @@
 # Controlled Execution Sandbox
 
-An industry-grade system for safely processing untrusted user input with a **6-layer security pipeline**, OS-level process isolation, real-time monitoring, and comprehensive audit logging.
+Runs Python snippets and simple commands that you do not trust, inside an isolated Linux sandbox. It has a command line, a web dashboard and a REST API.
 
-## Architecture
+[![CI](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/actions/workflows/ci.yml/badge.svg)](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/actions/workflows/ci.yml)
+
+## How it protects the host
 
 ```
-User Input → [Input Parser] → [Static Analyzer] → [Policy Engine]
-                                                        ↓
-                                             [Filesystem Guard]
-                                                        ↓
-                                             [Resource Monitor]
-                                                        ↓
-                        Sandboxed Execution (subprocess + rlimit)
-                                                        ↓
-                                              [Audit Logger]
+input -> parser -> analyzer -> policy -> path rules -> isolated run -> audit log
+         '-------- reject early, explain why --------'  '- the boundary -'
 ```
 
-### Six Security Layers
+**The boundary is the isolated run** ([isolation.py](isolation.py)). Every run gets its own sandbox, made with [bubblewrap](https://github.com/containers/bubblewrap):
 
-| Layer | Component | Description |
-|-------|-----------|-------------|
-| 1 | **Input Parser** | Classify input type, sanitize control chars, validate syntax |
-| 2 | **Static Analyzer** | AST-walk code to detect 40+ dangerous patterns before execution |
-| 3 | **Policy Engine** | Configurable whitelist/blacklist from `policy_config.json` |
-| 4 | **Filesystem Guard** | Block access to sensitive paths, prevent traversal attacks |
-| 5 | **Resource Monitor** | CPU, memory, process limits via Linux `rlimit` + watchdog |
-| 6 | **Audit Logger** | JSON-structured logging of every action and violation |
+| Resource | Inside the sandbox |
+|---|---|
+| Files | A new root with only the program and its libraries, all read-only. `/work` and `/tmp` are empty and live in memory. Nothing can be created in them unless you allow files |
+| Network | None. Sockets cannot be created |
+| Processes | Sees only itself. Cannot start a process or thread |
+| Privileges | An unprivileged user without capabilities, also when root starts the sandbox |
+| System calls | A seccomp filter refuses 88 calls on x86_64 and 80 on ARM64, such as `ptrace`, `mount`, `bpf` and `io_uring_setup` |
+| Limits | 5 s of CPU, 10 s in total, 128 MB of address space, 10 KB of output. If you allow files: 8 MB in each of the two folders and 1000 files in total |
 
-## Quick Start
+If any part cannot be set up, nothing runs. The sandbox tests itself from the inside before the first run.
+
+The checks before the run catch mistakes and give clear messages. **They are not a security boundary**, and it is easy to get past them. [docs/ESCAPE_MATRIX.md](docs/ESCAPE_MATRIX.md) shows examples, and the result of 33 attacks on the isolation alone.
+
+## What it does not protect against
+
+- **Bugs in the Linux kernel.** The sandbox shares the host's kernel. For code from strangers on the internet, use a virtual machine or [gVisor](https://gvisor.dev) as well.
+- **Side channels**, such as measuring the processor's caches.
+- **Heavy use.** Each run is limited, and the dashboard allows four at a time, but there are no limits per user.
+- **Other users of the same machine.** Everyone who can log in to it can open the dashboard, unless you set a token.
+- **Facts about the host.** A program can see the kernel version, the processor, the size and use of the memory, the uptime, and the path and disk of the files that make up its root.
+- It has had no independent security review.
+
+## Install
+
+You need Linux on x86_64 or ARM64, Python 3.11 or later, and bubblewrap 0.8 or later.
 
 ```bash
-# Install dependencies
+sudo apt install bubblewrap python3-venv
+python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-
-# Run the interactive CLI
-python main.py
-
-# Run the web dashboard
-python dashboard.py
-# Open http://localhost:5000
-
-# Run tests
-python -m pytest test_sandbox.py -v
+python main.py          # command line
+python dashboard.py     # http://127.0.0.1:5000
 ```
 
-## Usage
-
-### CLI Interface
-
-```
-sandbox:~$ 2 + 2                         # Python expression
-sandbox:~$ [x**2 for x in range(5)]      # List comprehension
-sandbox:~$ print("Hello!")                # Python script
-sandbox:~$ !echo hello                    # Shell command (prefix with !)
-sandbox:~$ !date                          # Allowed shell command
-sandbox:~$ import os; os.system("ls")     # BLOCKED — dangerous import
-sandbox:~$ !rm -rf /                      # BLOCKED — dangerous command
-sandbox:~$ /help                          # Show help
-sandbox:~$ /status                        # Show statistics
-sandbox:~$ /logs                          # Show audit log
-sandbox:~$ /policy                        # Show active policy
-sandbox:~$ /quit                          # Exit
-```
-
-### Web Dashboard
-
-Launch with `python dashboard.py` and open `http://localhost:5000`:
-- Code editor with syntax highlighting
-- Security pipeline visualization
-- Real-time statistics
-- Audit log viewer
-
-### API
+**Ubuntu 23.10 or later** blocks unprivileged user namespaces, and the self-test then fails. Allow them for bubblewrap only:
 
 ```bash
-# Execute code
-curl -X POST http://localhost:5000/api/execute \
-  -H "Content-Type: application/json" \
-  -d '{"input": "2 + 2"}'
-
-# Get statistics
-curl http://localhost:5000/api/stats
-
-# Get audit logs
-curl http://localhost:5000/api/logs
-
-# Get active policy
-curl http://localhost:5000/api/policy
+sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+PROFILE
+sudo systemctl reload apparmor
 ```
 
-## File Structure
+**As root**, the sandbox runs each program as `nobody`. That user must be able to read this folder and Python, so a copy in `/root` or in a private home folder is refused.
+
+## Use
 
 ```
-SandBox/
-├── main.py              # Interactive CLI interface
-├── dashboard.py         # Flask web dashboard server
-├── sandbox_engine.py    # Main orchestrator
-├── input_parser.py      # Layer 1: Input classification
-├── static_analyzer.py   # Layer 2: AST security scanner
-├── security_policy.py   # Layer 3: Policy engine
-├── filesystem_guard.py  # Layer 4: Path access control
-├── resource_monitor.py  # Layer 5: Resource enforcement
-├── audit_logger.py      # Layer 6: Audit logging
-├── policy_config.json   # Security policy configuration
-├── test_sandbox.py      # Test suite (40+ cases)
-├── requirements.txt     # Dependencies
-├── REPORT.md            # Technical report (~2500 words)
-├── README.md            # This file
-├── templates/
-│   └── dashboard.html   # Dashboard UI
-├── static/
-│   ├── dashboard.css    # Dashboard styles
-│   └── dashboard.js     # Dashboard logic
-├── logs/                # Audit logs (auto-created)
-└── sandbox_workspace/   # Sandboxed file I/O (auto-created)
+sandbox:~$ 2 + 2
+sandbox:~$ import math; print(math.sqrt(16))
+sandbox:~$ !seq 3
+sandbox:~$ import os; os.system("ls")     # refused, with the reason
+sandbox:~$ /help
 ```
-
-## Security Policy Configuration
-
-Edit `policy_config.json` to customize:
-- Allowed/blocked Python modules
-- Allowed/blocked shell commands
-- Dangerous regex patterns
-- Resource limits (CPU, memory, output)
-
-## Testing
 
 ```bash
-python -m pytest test_sandbox.py -v
+curl -s http://127.0.0.1:5000/api/execute -H 'Content-Type: application/json' -d '{"input": "2 + 2"}'
 ```
 
-The test suite covers:
-- Safe input execution (expressions, scripts, shell)
-- Dangerous import blocking (os, subprocess, socket, etc.)
-- Function call blocking (exec, eval, open, etc.)
-- Dunder attribute access blocking
-- Shell command filtering
-- Filesystem access restrictions
-- Resource limit enforcement
-- Audit log verification
-- Edge cases and obfuscation attempts
+The reply has the output, the measured CPU time and peak memory, and the reason if something was refused or stopped. Peak memory is sampled every 20 ms and is empty for a run that ends sooner.
+
+**The dashboard listens on this machine only.** For any other address it needs a token, which browsers ask for as a password:
+
+```bash
+export SANDBOX_DASHBOARD_TOKEN=$(openssl rand -hex 32)
+python dashboard.py --host 0.0.0.0
+```
+
+It uses Flask's built-in server without TLS. Put it behind a reverse proxy, and never offer it to the public internet.
+
+Change the allowed modules, commands and limits in [policy_config.json](policy_config.json). Raise `max_file_size_bytes` to let programs write to `/work` and `/tmp`. A policy with a mistake in it is refused, and nothing runs.
+
+What was typed, and the result, is kept in `logs/`, which only you can read. The log is cut into two files of about 10 MB, and older entries are dropped.
+
+## Test
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+python -m benchmarks.escape_matrix
+```
+
+Attacks run inside the sandbox without the earlier checks. Where it is safe, the same attack also runs outside as a control, to show that it would work without the sandbox.
+
+## License
+
+[Apache-2.0](LICENSE)

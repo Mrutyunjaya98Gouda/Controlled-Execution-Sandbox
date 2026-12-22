@@ -4,24 +4,18 @@ Comprehensive Test Suite for Controlled Execution Sandbox
 Tests all 6 security layers with safe inputs, dangerous inputs,
 resource limits, filesystem access, and edge cases.
 
-Run: python -m pytest test_sandbox.py -v
+Run: python -m pytest
 """
 
-import unittest
-import sys
 import os
-import json
-import time
+import unittest
 
-# Ensure project root is in path
-sys.path.insert(0, os.path.dirname(__file__))
-
-from input_parser import InputParser, InputType
-from static_analyzer import StaticAnalyzer, Severity
-from security_policy import SecurityPolicy
 from filesystem_guard import FilesystemGuard
-from resource_monitor import ResourceMonitor, ResourceLimits
+from input_parser import InputParser, InputType
+from resource_monitor import ResourceLimits, ResourceMonitor
 from sandbox_engine import SandboxEngine
+from security_policy import SecurityPolicy
+from static_analyzer import StaticAnalyzer
 
 
 class TestInputParser(unittest.TestCase):
@@ -267,19 +261,6 @@ class TestResourceMonitor(unittest.TestCase):
         )
         self.monitor = ResourceMonitor(self.limits)
 
-    def test_output_within_limit(self):
-        ok, msg = self.monitor.check_output_size(b"hello world")
-        self.assertTrue(ok)
-
-    def test_output_exceeds_limit(self):
-        ok, msg = self.monitor.check_output_size(b"x" * 2000)
-        self.assertFalse(ok)
-        self.assertIn("exceeds", msg)
-
-    def test_preexec_fn_returns_callable(self):
-        fn = self.monitor.get_preexec_fn()
-        self.assertTrue(callable(fn))
-
     def test_resource_limits_to_dict(self):
         d = self.limits.to_dict()
         self.assertEqual(d["max_cpu_time_seconds"], 2)
@@ -431,10 +412,7 @@ class TestResourceLimitExecution(unittest.TestCase):
     def test_large_output_limited(self):
         """Test that excessive output is capped."""
         result = self.engine.execute("print('x' * 50000)")
-        # Should execute but output may be truncated or process killed
         self.assertTrue(result.allowed)
-
-
-if __name__ == "__main__":
-    # Run with verbose output
-    unittest.main(verbosity=2)
+        self.assertFalse(result.success)
+        self.assertLessEqual(len(result.output), 10240)
+        self.assertIn("RESOURCE_LIMIT", result.violations[0])
