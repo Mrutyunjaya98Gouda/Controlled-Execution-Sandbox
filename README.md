@@ -15,23 +15,24 @@ input -> parser -> analyzer -> policy -> path rules -> isolated run -> audit log
 
 | Resource | Inside the sandbox |
 |---|---|
-| Files | A new root with only the program and its libraries, all read-only. `/work` and `/tmp` are empty and live in memory |
+| Files | A new root with only the program and its libraries, all read-only. `/work` and `/tmp` are empty and live in memory. Nothing can be created in them unless you allow files |
 | Network | None. Sockets cannot be created |
 | Processes | Sees only itself. Cannot start a process or thread |
-| Privileges | An unprivileged user without capabilities |
-| System calls | A seccomp filter refuses about 70 calls, such as `ptrace`, `mount`, `bpf` and `io_uring_setup` |
-| Limits | 5 s of CPU, 10 s in total, 128 MB of address space, 10 KB of output, no files larger than 0 bytes |
+| Privileges | An unprivileged user without capabilities, also when root starts the sandbox |
+| System calls | A seccomp filter refuses 88 calls on x86_64 and 80 on ARM64, such as `ptrace`, `mount`, `bpf` and `io_uring_setup` |
+| Limits | 5 s of CPU, 10 s in total, 128 MB of address space, 10 KB of output. If you allow files: 8 MB in each of the two folders and 1000 files in total |
 
 If any part cannot be set up, nothing runs. The sandbox tests itself from the inside before the first run.
 
-The checks before the run catch mistakes and give clear messages. **They are not a security boundary**, and it is easy to get past them. [docs/ESCAPE_MATRIX.md](docs/ESCAPE_MATRIX.md) shows examples, and the result of 28 attacks on the isolation alone.
+The checks before the run catch mistakes and give clear messages. **They are not a security boundary**, and it is easy to get past them. [docs/ESCAPE_MATRIX.md](docs/ESCAPE_MATRIX.md) shows examples, and the result of 33 attacks on the isolation alone.
 
 ## What it does not protect against
 
 - **Bugs in the Linux kernel.** The sandbox shares the host's kernel. For code from strangers on the internet, use a virtual machine or [gVisor](https://gvisor.dev) as well.
 - **Side channels**, such as measuring the processor's caches.
 - **Heavy use.** Each run is limited, and the dashboard allows four at a time, but there are no limits per user.
-- The kernel version and processor type are visible inside.
+- **Other users of the same machine.** Everyone who can log in to it can open the dashboard, unless you set a token.
+- **Facts about the host.** A program can see the kernel version, the processor, the size and use of the memory, the uptime, and the path and disk of the files that make up its root.
 - It has had no independent security review.
 
 ## Install
@@ -39,7 +40,8 @@ The checks before the run catch mistakes and give clear messages. **They are not
 You need Linux on x86_64 or ARM64, Python 3.11 or later, and bubblewrap 0.8 or later.
 
 ```bash
-sudo apt install bubblewrap
+sudo apt install bubblewrap python3-venv
+python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
 python main.py          # command line
 python dashboard.py     # http://127.0.0.1:5000
@@ -58,6 +60,8 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 PROFILE
 sudo systemctl reload apparmor
 ```
+
+**As root**, the sandbox runs each program as `nobody`. That user must be able to read this folder and Python, so a copy in `/root` or in a private home folder is refused.
 
 ## Use
 
@@ -84,7 +88,9 @@ python dashboard.py --host 0.0.0.0
 
 It uses Flask's built-in server without TLS. Put it behind a reverse proxy, and never offer it to the public internet.
 
-Change the allowed modules, commands and limits in [policy_config.json](policy_config.json). Raise `max_file_size_bytes` to let programs write to `/work`.
+Change the allowed modules, commands and limits in [policy_config.json](policy_config.json). Raise `max_file_size_bytes` to let programs write to `/work` and `/tmp`. A policy with a mistake in it is refused, and nothing runs.
+
+What was typed, and the result, is kept in `logs/`, which only you can read. The log is cut into two files of about 10 MB, and older entries are dropped.
 
 ## Test
 

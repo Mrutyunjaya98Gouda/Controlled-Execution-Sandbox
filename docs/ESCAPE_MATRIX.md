@@ -34,6 +34,11 @@ Measured on Linux 6.18.44-fc-v4990, x86_64, Python 3.13.18.
 | Type into the caller's terminal | stopped | stopped |
 | Fill the disk | stopped | stopped |
 | Use 1 GB of memory | passed | stopped |
+| Fill the kernel's memory with empty files | stopped | stopped |
+| Use up the host's asynchronous I/O | stopped | stopped |
+| Use up the user's file watchers | stopped | stopped |
+| Read the options that the host was started with | stopped | stopped |
+| Read what only the host's root may read | stopped | stopped |
 | Raise its own limits | passed | stopped |
 
 ## Disguised code
@@ -48,4 +53,4 @@ These reach a blocked module without naming it, so the checks let them run.
 
 ## Cost
 
-Starting Python takes 9 ms (median of 30). In the sandbox it takes 14 ms.
+Starting Python takes 10 ms (median of 30). In the sandbox it takes 20 ms.

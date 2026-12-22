@@ -16,9 +16,15 @@ from flask import Flask, Response, jsonify, render_template, request
 
 from isolation import SandboxUnavailable, require_isolation
 from sandbox_engine import SandboxEngine
+from security_policy import PolicyError
 
 MAX_PARALLEL_RUNS = 4
 MIN_TOKEN_LENGTH = 32
+# The page shows untrusted text. Only its own script file may run, and nothing is loaded from elsewhere.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
 
 
 def is_loopback(host: str) -> bool:
@@ -58,6 +64,7 @@ def create_app(token: str = "") -> Flask:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
         return response
 
     @app.get("/")
@@ -117,11 +124,12 @@ def main() -> int:
         return 2
     try:
         require_isolation()
-    except SandboxUnavailable as e:
+        app = create_app(token)
+    except (SandboxUnavailable, PolicyError) as e:
         print(e, file=sys.stderr)
         return 1
     print(f"Dashboard: http://{args.host}:{args.port}")
-    create_app(token).run(host=args.host, port=args.port, threaded=True)
+    app.run(host=args.host, port=args.port, threaded=True)
     return 0
 
 

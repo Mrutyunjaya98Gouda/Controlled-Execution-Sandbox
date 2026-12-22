@@ -17,7 +17,7 @@ from audit_logger import AuditLogger
 from filesystem_guard import FilesystemGuard
 from input_parser import InputParser, InputType, ParsedInput
 from isolation import SandboxUnavailable
-from resource_monitor import ResourceLimits, ResourceMonitor
+from resource_monitor import ResourceMonitor
 from security_policy import SecurityPolicy
 from static_analyzer import StaticAnalyzer
 
@@ -63,15 +63,7 @@ class SandboxEngine:
         self.fs_guard = FilesystemGuard()
         self.audit = AuditLogger()
 
-        # Configure resource limits from policy
-        limits_config = self.policy.get_resource_limits()
-        self.resource_limits = ResourceLimits(
-            max_cpu_time=limits_config.get("max_cpu_time_seconds", 5),
-            max_memory_mb=limits_config.get("max_memory_mb", 128),
-            max_output_bytes=limits_config.get("max_output_bytes", 10240),
-            max_file_size=limits_config.get("max_file_size_bytes", 0),
-            max_wall_time=limits_config.get("max_wall_time_seconds", 10),
-        )
+        self.resource_limits = self.policy.limits
         self.monitor = ResourceMonitor(self.resource_limits)
 
     @property
@@ -97,7 +89,22 @@ class SandboxEngine:
             ExecutionResult with complete details.
         """
         start_time = time.monotonic()
+        try:
+            return self._execute(user_input, start_time)
+        except (RecursionError, MemoryError):
+            # The checks run in this process, and Python's parser has a depth limit.
+            result = ExecutionResult(
+                success=False,
+                allowed=False,
+                input_type=InputType.UNKNOWN.value,
+                error="BLOCKED: The input is nested too deeply to be checked",
+                violations=["TOO_DEEPLY_NESTED"],
+                execution_time_ms=self._elapsed_ms(start_time),
+            )
+            self._log_result(user_input, None, result)
+            return result
 
+    def _execute(self, user_input: str, start_time: float) -> ExecutionResult:
         # ─── Layer 1: Parse & Classify ───────────────────────
         parsed = self.parser.parse(user_input)
 
@@ -304,11 +311,11 @@ class SandboxEngine:
         lines = [line for line in error.strip().splitlines() if line.strip()]
         return lines[-1] if lines and lines[0].startswith("Traceback") else "\n".join(lines)
 
-    def _log_result(self, raw_input: str, parsed: ParsedInput, result: ExecutionResult):
+    def _log_result(self, raw_input: str, parsed: Optional[ParsedInput], result: ExecutionResult):
         """Log the execution result to the audit log."""
         self.audit.log_execution(
             input_text=raw_input,
-            input_type=parsed.input_type.value,
+            input_type=result.input_type,
             verdict="ALLOWED" if result.allowed else "BLOCKED",
             severity=result.policy_verdict.get("severity", "INFO") if result.policy_verdict else "INFO",
             result=result.output,

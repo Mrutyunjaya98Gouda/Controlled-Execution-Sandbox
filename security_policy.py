@@ -15,7 +15,12 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Optional
 
+from resource_monitor import ResourceLimits
 from static_analyzer import SecurityReport, Severity
+
+
+class PolicyError(ValueError):
+    """The policy file is missing or wrong, so nothing may be executed."""
 
 
 @dataclass
@@ -48,6 +53,10 @@ class SecurityPolicy:
     """
 
     DEFAULT_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "policy_config.json")
+    REQUIRED_LISTS = {
+        "python": ("allowed_modules", "allowed_builtins"),
+        "shell": ("allowed_commands", "blocked_commands", "blocked_operators"),
+    }
 
     def __init__(self, config_path: Optional[str] = None):
         self.config_path = config_path or self.DEFAULT_CONFIG_PATH
@@ -67,100 +76,33 @@ class SecurityPolicy:
         }
 
     def _load_config(self) -> dict:
-        """Load policy configuration from JSON file."""
+        """Load the policy. A mistake in it must not quietly give looser rules or limits."""
         try:
-            with open(self.config_path, 'r') as f:
-                return json.load(f)
-        except FileNotFoundError:
-            print(f"[POLICY] Warning: Config not found at {self.config_path}, using defaults")
-            return self._default_config()
-        except json.JSONDecodeError as e:
-            print(f"[POLICY] Warning: Invalid JSON in config: {e}, using defaults")
-            return self._default_config()
+            with open(self.config_path, encoding="utf-8") as f:
+                config = json.load(f)
+            for section, names in self.REQUIRED_LISTS.items():
+                for name in names:
+                    values = config[section][name]
+                    if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                        raise ValueError(f"{section}.{name} must be a list of texts")
+            for rule in config["dangerous_patterns"]:
+                re.compile(rule["pattern"])
+                Severity[rule["severity"]]
+                rule["description"]
+            self.limits = self._read_limits(config["resource_limits"])
+        except KeyError as e:
+            raise PolicyError(f"The policy {self.config_path} has no valid entry for {e}") from e
+        except (OSError, ValueError, TypeError, re.error) as e:
+            raise PolicyError(f"The policy {self.config_path} cannot be used: {e}") from e
+        return config
 
     @staticmethod
-    def _default_config() -> dict:
-        """Fallback default configuration."""
-        return {
-            "python": {
-                "allowed_modules": ["math", "random", "string", "collections",
-                                     "itertools", "functools", "operator",
-                                     "decimal", "fractions", "statistics",
-                                     "datetime", "json", "re", "textwrap",
-                                     "enum", "dataclasses", "typing",
-                                     "copy", "pprint", "bisect", "heapq"],
-                "blocked_modules": ["os", "sys", "subprocess", "shutil",
-                                     "socket", "http", "urllib", "ctypes",
-                                     "multiprocessing", "threading", "signal",
-                                     "pickle", "marshal", "importlib",
-                                     "code", "runpy", "io", "pathlib",
-                                     "glob", "tempfile", "ftplib", "smtplib"],
-                "blocked_builtins": ["exec", "eval", "compile", "__import__",
-                                      "open", "breakpoint", "exit", "quit",
-                                      "globals", "locals", "vars",
-                                      "getattr", "setattr", "delattr",
-                                      "memoryview"],
-                "allowed_builtins": ["print", "len", "range", "int", "float",
-                                      "str", "bool", "list", "tuple", "dict",
-                                      "set", "frozenset", "sorted", "reversed",
-                                      "enumerate", "zip", "map", "filter",
-                                      "sum", "min", "max", "abs", "round",
-                                      "pow", "divmod", "isinstance", "issubclass",
-                                      "hasattr", "id", "hash", "repr",
-                                      "format", "chr", "ord", "hex", "oct",
-                                      "bin", "any", "all", "iter", "next",
-                                      "slice", "complex", "bytes", "bytearray"],
-            },
-            "shell": {
-                "allowed_commands": ["echo", "date", "whoami", "uname",
-                                      "hostname", "uptime", "cal", "bc",
-                                      "expr", "seq", "wc", "head", "tail",
-                                      "sort", "uniq", "tr", "cut", "paste",
-                                      "tee", "yes", "factor", "basename",
-                                      "dirname", "pwd"],
-                "blocked_commands": ["rm", "rmdir", "mv", "cp", "chmod",
-                                      "chown", "chgrp", "ln", "mount",
-                                      "umount", "mkfs", "fdisk", "dd",
-                                      "kill", "killall", "pkill", "shutdown",
-                                      "reboot", "halt", "poweroff",
-                                      "useradd", "userdel", "passwd",
-                                      "su", "sudo", "apt", "yum", "dnf",
-                                      "pip", "npm", "wget", "curl",
-                                      "ssh", "scp", "ftp", "telnet",
-                                      "nc", "ncat", "netcat", "nmap",
-                                      "iptables", "systemctl", "service",
-                                      "crontab", "at", "batch",
-                                      "python", "python3", "perl", "ruby",
-                                      "node", "bash", "sh", "zsh", "csh",
-                                      "gcc", "g++", "make", "cmake"],
-                "blocked_operators": [";", "&&", "||", "|", ">>", ">",
-                                       "<", "$(", "`", "${"],
-            },
-            "dangerous_patterns": [
-                {"pattern": r"/etc/passwd", "description": "Access to password file", "severity": "BLOCKED"},
-                {"pattern": r"/etc/shadow", "description": "Access to shadow file", "severity": "BLOCKED"},
-                {"pattern": r"/etc/sudoers", "description": "Access to sudoers file", "severity": "BLOCKED"},
-                {"pattern": r"\.ssh/", "description": "Access to SSH keys", "severity": "BLOCKED"},
-                {"pattern": r"\.bash_history", "description": "Access to command history", "severity": "BLOCKED"},
-                {"pattern": r"\.env", "description": "Access to environment file", "severity": "BLOCKED"},
-                {"pattern": r"/proc/", "description": "Access to proc filesystem", "severity": "CRITICAL"},
-                {"pattern": r"/dev/", "description": "Access to device files", "severity": "CRITICAL"},
-                {"pattern": r"rm\s+-rf", "description": "Recursive force delete", "severity": "BLOCKED"},
-                {"pattern": r":(){ :\|:& };:", "description": "Fork bomb", "severity": "BLOCKED"},
-                {"pattern": r"mkfifo", "description": "Named pipe creation", "severity": "BLOCKED"},
-                {"pattern": r">/dev/sd", "description": "Direct disk write", "severity": "BLOCKED"},
-                {"pattern": r"base64.*decode", "description": "Base64 decode — potential obfuscation", "severity": "WARNING"},
-                {"pattern": r"__subclasses__", "description": "Python sandbox escape technique", "severity": "BLOCKED"},
-                {"pattern": r"__globals__", "description": "Python namespace access", "severity": "BLOCKED"},
-                {"pattern": r"__builtins__", "description": "Python builtins access", "severity": "BLOCKED"},
-            ],
-            "resource_limits": {
-                "max_cpu_time_seconds": 5,
-                "max_memory_mb": 128,
-                "max_output_bytes": 10240,
-                "max_file_size_bytes": 0,
-            },
-        }
+    def _read_limits(section: dict) -> ResourceLimits:
+        names = dict(zip(ResourceLimits().to_dict(), vars(ResourceLimits()), strict=True))
+        unknown = set(section) - set(names)
+        if unknown:
+            raise ValueError(f"unknown limits: {', '.join(sorted(unknown))}")
+        return ResourceLimits(**{names[key]: value for key, value in section.items()})
 
     def evaluate_python(self, code: str, static_report: SecurityReport) -> PolicyVerdict:
         """Evaluate Python code against the policy."""
@@ -246,7 +188,7 @@ class SecurityPolicy:
 
         # Check allowed commands
         allowed_cmds = shell_config.get("allowed_commands", [])
-        if allowed_cmds and base_cmd not in allowed_cmds:
+        if base_cmd not in allowed_cmds:
             self._block_count += 1
             return PolicyVerdict(
                 allowed=False,
@@ -273,16 +215,8 @@ class SecurityPolicy:
         matched = []
 
         for pattern_def in patterns:
-            try:
-                if re.search(pattern_def["pattern"], text, re.IGNORECASE):
-                    severity_str = pattern_def.get("severity", "WARNING")
-                    matched.append({
-                        "pattern": pattern_def["pattern"],
-                        "description": pattern_def["description"],
-                        "severity": severity_str,
-                    })
-            except re.error:
-                continue
+            if re.search(pattern_def["pattern"], text, re.IGNORECASE):
+                matched.append(pattern_def)
 
         if matched:
             # Find the highest severity among matched patterns
@@ -306,20 +240,11 @@ class SecurityPolicy:
             reason="No dangerous patterns detected",
         )
 
-    def get_resource_limits(self) -> dict:
-        """Get configured resource limits."""
-        return self.config.get("resource_limits", {
-            "max_cpu_time_seconds": 5,
-            "max_memory_mb": 128,
-            "max_output_bytes": 10240,
-            "max_file_size_bytes": 0,
-        })
-
     def get_policy_summary(self) -> dict:
         """Get a human-readable summary of active policies."""
         py_config = self.config.get("python", {})
         sh_config = self.config.get("shell", {})
-        limits = self.get_resource_limits()
+        limits = self.limits.to_dict()
 
         return {
             "python_allowed_modules": len(py_config.get("allowed_modules", [])),

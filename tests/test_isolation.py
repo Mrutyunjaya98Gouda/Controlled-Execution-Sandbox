@@ -45,6 +45,7 @@ def test_the_same_attack_works_outside(attack, host, tmp_path):
 def test_disguised_code_passes_the_checks_but_finds_nothing(code):
     result = SandboxEngine().execute(code)
     assert result.allowed, "The checks now catch this. Update the list."
+    assert result.success, f"The disguise did not work, so this proves nothing: {result.error}"
     assert "root:" not in (result.output or "")
     assert "home" not in (result.output or "")
 

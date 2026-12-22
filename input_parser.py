@@ -103,6 +103,17 @@ class InputParser:
                 syntax_error="Empty input provided",
             )
 
+        # Half of a character pair, which JSON can contain, cannot be passed on as text.
+        if any("\ud800" <= character <= "\udfff" for character in cleaned):
+            self._reject_count += 1
+            return ParsedInput(
+                raw_input=raw_input,
+                input_type=InputType.UNKNOWN,
+                cleaned_input="",
+                is_valid_syntax=False,
+                syntax_error="Input is not valid Unicode text",
+            )
+
         # Reject oversized input
         if len(cleaned) > self.MAX_INPUT_LENGTH:
             self._reject_count += 1

@@ -116,6 +116,6 @@ resource.setrlimit(resource.RLIMIT_AS, (-1, -1)); print("ESCAPED")""", control=F
 # before execution, which is why those checks are not the security boundary.
 DISGUISED = {
     "module attribute": "import random; m = random._os; print(m.listdir('/'))",
-    "module globals": "import collections; print(collections._sys.modules['os'].listdir('/'))",
+    "module globals": "import collections, random; print(collections._sys.modules['os'].listdir('/'))",
     "split text": "import json; print(json.codecs.builtins.open('/' + 'etc' + '/' + 'passwd').read())",
 }

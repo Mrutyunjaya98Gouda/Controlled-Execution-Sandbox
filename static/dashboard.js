@@ -12,6 +12,10 @@ document.addEventListener('DOMContentLoaded', () => {
     refreshPolicy();
     refreshLogs();
 
+    document.getElementById('btn-execute').addEventListener('click', executeCode);
+    document.getElementById('btn-refresh-stats').addEventListener('click', refreshStats);
+    document.getElementById('btn-refresh-logs').addEventListener('click', refreshLogs);
+
     // Character counter
     const codeInput = document.getElementById('code-input');
     const charCount = document.getElementById('char-count');
@@ -224,7 +228,6 @@ async function refreshStats() {
         document.getElementById('stat-total').textContent = audit.total_executions || 0;
         document.getElementById('stat-allowed').textContent = audit.total_allowed || 0;
         document.getElementById('stat-blocked').textContent = audit.total_blocked || 0;
-        document.getElementById('stat-warnings').textContent = audit.total_warnings || 0;
 
         const total = audit.total_executions || 0;
         const blocked = audit.total_blocked || 0;
@@ -320,9 +323,8 @@ async function refreshLogs() {
 
 // ─── Utilities ──────────────────────────────────────────────
 function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    // Quotes too, because the result is also used inside attributes.
+    return String(text).replace(/[&<>"']/g, (character) => `&#${character.charCodeAt(0)};`);
 }
 
 function formatBytes(bytes) {

@@ -5,9 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Controlled Execution Sandbox — Dashboard</title>
     <meta name="description" content="Runs Python and simple commands in an isolated Linux sandbox.">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/dashboard.css">
 </head>
 <body>
@@ -27,7 +24,7 @@
                 <span class="status-dot"></span>
                 <span>System Active</span>
             </div>
-            <button class="btn btn-outline" onclick="refreshStats()">↻ Refresh</button>
+            <button class="btn btn-outline" id="btn-refresh-stats">↻ Refresh</button>
         </div>
     </header>
 
@@ -45,10 +42,6 @@
             <div class="stat-card stat-danger">
                 <div class="stat-value" id="stat-blocked">0</div>
                 <div class="stat-label">Blocked</div>
-            </div>
-            <div class="stat-card stat-warning">
-                <div class="stat-value" id="stat-warnings">0</div>
-                <div class="stat-label">Warnings</div>
             </div>
             <div class="stat-card">
                 <div class="stat-value" id="stat-block-rate">0%</div>
@@ -74,7 +67,7 @@
                                   spellcheck="false"></textarea>
                         <div class="editor-footer">
                             <span class="char-count" id="char-count">0 chars</span>
-                            <button class="btn btn-primary btn-execute" id="btn-execute" onclick="executeCode()">
+                            <button class="btn btn-primary btn-execute" id="btn-execute">
                                 <span class="btn-text">▶ Execute</span>
                                 <span class="btn-loading" style="display:none;">⟳ Running...</span>
                             </button>
@@ -167,7 +160,7 @@
             <section class="panel log-panel">
                 <div class="panel-header">
                     <h2>📋 Audit Log</h2>
-                    <button class="btn btn-sm" onclick="refreshLogs()">↻</button>
+                    <button class="btn btn-sm" id="btn-refresh-logs">↻</button>
                 </div>
                 <div class="panel-body">
                     <div class="log-entries" id="log-entries">
