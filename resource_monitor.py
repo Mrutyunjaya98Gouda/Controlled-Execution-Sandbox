@@ -14,6 +14,13 @@ class ResourceLimits:
     max_file_size: int = 0  # no file creation
     max_wall_time: int = 10  # seconds, also counts sleeping
 
+    def __post_init__(self):
+        # prlimit reads -1 as "unlimited", so a wrong number must not get that far.
+        for name, value in vars(self).items():
+            least = 0 if name == "max_file_size" else 1
+            if type(value) is not int or value < least:
+                raise ValueError(f"{name} must be a whole number of at least {least}, not {value!r}")
+
     def to_dict(self) -> dict:
         return {
             "max_cpu_time_seconds": self.max_cpu_time,

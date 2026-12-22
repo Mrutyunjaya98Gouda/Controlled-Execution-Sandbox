@@ -3,7 +3,8 @@
 A sandboxed program
 
 - sees a new root directory that holds only its own program and libraries, all
-  read-only, and small empty directories in memory for /work and /tmp
+  read-only, and empty directories in memory for /work and /tmp. Those two can be
+  written to only if the limits allow files, and then hold little
 - has no network, sees no other process, and has no privileges
 - cannot start another process or thread, or open a socket (seccomp)
 - has limits on CPU time, elapsed time, memory, file size and output
@@ -11,6 +12,7 @@ A sandboxed program
 If any part of this cannot be set up, nothing runs.
 """
 
+import fcntl
 import functools
 import json
 import os
@@ -21,7 +23,6 @@ import signal
 import subprocess
 import sys
 import sysconfig
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,8 +32,20 @@ from resource_monitor import ResourceLimits, ResourceUsage
 
 HERE = Path(__file__).resolve().parent
 SYSTEM_PATH = "/usr/bin:/bin"
-SCRATCH_BYTES = 8 * 1024 * 1024
+SCRATCH = ("/tmp", "/work")  # noqa: S108
+SCRATCH_BYTES = 8 * 1024 * 1024  # each
+# An empty file takes no space in SCRATCH_BYTES, but about 1 KB of the kernel's memory.
+MAX_FILES = 1000
 SAMPLE_SECONDS = 0.02
+NOBODY = 65534
+# From linux/fcntl.h, because some builds of Python lack them in the fcntl module.
+_F_ADD_SEALS = 1033
+_ALL_SEALS = 0x1 | 0x2 | 0x4 | 0x8  # the seals, the size (both ways) and the content are final
+# Facts about the host that no sandboxed program needs. What remains visible is in the README.
+HIDDEN_IN_PROC = (
+    "cmdline", "config.gz", "interrupts", "iomem", "ioports", "kallsyms", "kcore", "key-users", "keys",
+    "latency_stats", "modules", "sched_debug", "timer_list", "timer_stats", "version_signature",
+)  # fmt: skip
 
 
 class SandboxUnavailable(RuntimeError):
@@ -45,7 +58,7 @@ class SandboxOutcome:
     stdout: str
     stderr: str
     usage: ResourceUsage
-    stopped_by: str | None = None  # "output", "time", "cpu" or None
+    stopped_by: str | None = None  # "output", "time", "files", "cpu" or None
 
 
 @functools.cache
@@ -87,7 +100,7 @@ def _python_mounts() -> tuple[str, tuple[str, ...]]:
     # Installed packages are not part of the standard library.
     for name in ("site-packages", "dist-packages"):
         if (stdlib / name).is_dir():
-            arguments += ["--tmpfs", str(stdlib / name)]
+            arguments += ["--tmpfs", str(stdlib / name), "--remount-ro", str(stdlib / name)]
     return python, tuple(arguments)
 
 
@@ -104,6 +117,25 @@ def _limit_arguments(limits: ResourceLimits) -> list[str]:
     ]
 
 
+def _sealed(content: bytes) -> int:
+    """A file in memory that nobody can change, not even the program that receives it."""
+    fd = os.memfd_create("sandbox", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    with open(fd, "wb", closefd=False) as f:
+        f.write(content)
+    os.lseek(fd, 0, os.SEEK_SET)
+    fcntl.fcntl(fd, _F_ADD_SEALS, _ALL_SEALS)
+    return fd
+
+
+def _scratch_arguments(limits: ResourceLimits) -> list[str]:
+    arguments = []
+    for path in SCRATCH:
+        arguments += ["--size", str(SCRATCH_BYTES), "--tmpfs", path]
+        if limits.max_file_size == 0:
+            arguments += ["--remount-ro", path]
+    return arguments
+
+
 def _run(mounts: list[str], command: list[str], stdin: bytes, limits: ResourceLimits) -> SandboxOutcome:
     bwrap, prlimit = _tools()
     try:
@@ -111,67 +143,97 @@ def _run(mounts: list[str], command: list[str], stdin: bytes, limits: ResourceLi
     except NotImplementedError as e:
         raise SandboxUnavailable(str(e)) from e
 
-    with tempfile.TemporaryFile() as seccomp_file, tempfile.TemporaryFile() as stdin_file:
-        seccomp_file.write(program)
-        seccomp_file.seek(0)
-        stdin_file.write(stdin)
-        stdin_file.seek(0)
+    descriptors = []
+    try:
+        for content in (stdin, program):
+            descriptors.append(_sealed(content))
+        stdin_fd, seccomp_fd = descriptors
         info_read, info_write = os.pipe()
+        descriptors.append(info_write)
+        hidden = [f"/proc/{name}" for name in HIDDEN_IN_PROC if os.path.exists(f"/proc/{name}")]
         arguments = [
             prlimit, *_limit_arguments(limits), bwrap,
             "--unshare-all", "--unshare-user", "--disable-userns",
             # Without this, bubblewrap exits before it collects the program's CPU usage.
             "--as-pid-1", "--info-fd", str(info_write),
-            "--uid", "65534", "--gid", "65534", "--hostname", "sandbox",
+            "--uid", str(NOBODY), "--gid", str(NOBODY), "--hostname", "sandbox",
             "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv",
             "--setenv", "PATH", "/bin", "--setenv", "HOME", "/work",
             "--setenv", "LANG", "C.UTF-8", "--setenv", "TZ", "UTC",
             *mounts,
             "--ro-bind", str(HERE / "sandbox_root" / "passwd"), "/etc/passwd",
             "--ro-bind", str(HERE / "sandbox_root" / "group"), "/etc/group",
-            "--proc", "/proc", "--dev", "/dev",
-            "--size", str(SCRATCH_BYTES), "--tmpfs", "/tmp",  # noqa: S108
-            "--size", str(SCRATCH_BYTES), "--tmpfs", "/work", "--chdir", "/work",
-            # Everything outside the directories in memory is read-only.
+            "--proc", "/proc", *(part for path in hidden for part in ("--ro-bind", "/dev/null", path)),
+            "--dev", "/dev", "--remount-ro", "/dev",
+            *_scratch_arguments(limits), "--chdir", "/work",
             "--remount-ro", "/",
-            "--seccomp", str(seccomp_file.fileno()),
+            "--seccomp", str(seccomp_fd),
             "--", *command,
         ]  # fmt: skip
+        # Inside, the program is "nobody". Outside, it would still be root if root started it.
+        user = {"user": NOBODY, "group": NOBODY, "extra_groups": []} if os.geteuid() == 0 else {}
         started = time.monotonic()
         try:
             process = subprocess.Popen(
                 arguments,
-                stdin=stdin_file,
+                stdin=stdin_fd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                pass_fds=[seccomp_file.fileno(), info_write],
+                pass_fds=[seccomp_fd, info_write],
                 env={},
+                cwd="/",
                 start_new_session=True,
+                **user,
             )
-        finally:
-            os.close(info_write)
+        except (OSError, subprocess.SubprocessError) as e:
+            os.close(info_read)
+            raise SandboxUnavailable(f"The sandbox could not be started: {e}") from e
+    finally:
+        for fd in descriptors:
+            os.close(fd)
+    try:
         return _supervise(process, limits, started, info_read)
+    except BaseException:
+        # For example Ctrl+C. Nothing may keep running without supervision.
+        if process.returncode is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        raise
 
 
-class _PeakMemory:
-    """Samples the program's memory from outside, so that the program cannot forge it."""
+class _Watch:
+    """Samples the program from outside, so that the program cannot forge the result."""
 
     def __init__(self, info_fd: int):
         with os.fdopen(info_fd, "rb") as f:
             info = f.read()  # ends when bubblewrap has started the program, or has failed
-        self._status = f"/proc/{json.loads(info)['child-pid']}/status" if info else None
+        self._process = f"/proc/{json.loads(info)['child-pid']}" if info else None
         self.megabytes = 0.0
+        self.files = 0
 
     def sample(self) -> None:
-        if self._status is None:
+        if self._process is None:
             return
+        self._count_files()
         try:
-            with open(self._status, encoding="ascii", errors="replace") as f:
+            with open(f"{self._process}/status", encoding="ascii", errors="replace") as f:
                 found = re.search(r"^VmHWM:\s+(\d+) kB", f.read(), re.MULTILINE)
         except OSError:
             return  # it has ended
         if found:
             self.megabytes = max(self.megabytes, int(found[1]) / 1024)
+
+    def _count_files(self) -> None:
+        count = 0
+        for path in SCRATCH:
+            try:
+                used = os.statvfs(f"{self._process}/root{path}")
+            except OSError:
+                return  # not ready yet, or ended
+            # Until the new root is in place, this path still means the host's directory.
+            if used.f_blocks * used.f_frsize == SCRATCH_BYTES:
+                count += used.f_files - used.f_ffree
+        self.files = count
 
 
 def _supervise(
@@ -179,7 +241,7 @@ def _supervise(
 ) -> SandboxOutcome:
     """Collect a bounded amount of output and stop the sandbox at any limit."""
     deadline = started + limits.max_wall_time
-    memory = _PeakMemory(info_fd)
+    watch = _Watch(info_fd)
     output = {process.stdout: bytearray(), process.stderr: bytearray()}
     stopped_by = None
     with selectors.DefaultSelector() as selector:
@@ -187,7 +249,9 @@ def _supervise(
             selector.register(stream, selectors.EVENT_READ)
         while selector.get_map() and stopped_by is None:
             ready = selector.select(SAMPLE_SECONDS)
-            memory.sample()
+            watch.sample()
+            if watch.files > MAX_FILES:
+                stopped_by = "files"
             if time.monotonic() >= deadline:
                 stopped_by = "time"
             for key, _ in ready:
@@ -204,7 +268,10 @@ def _supervise(
             if time.monotonic() >= deadline:
                 stopped_by = "time"
                 break
-            memory.sample()
+            watch.sample()
+            if watch.files > MAX_FILES:
+                stopped_by = "files"
+                break
             time.sleep(0.005)
     if stopped_by is not None:
         # bubblewrap dies, and --die-with-parent then ends everything inside.
@@ -223,6 +290,7 @@ def _supervise(
     reasons = {
         "time": f"Ran longer than {limits.max_wall_time} seconds",
         "cpu": f"Used more than {limits.max_cpu_time} seconds of CPU time",
+        "files": f"Created more than {MAX_FILES} files",
         "output": f"Wrote more than {limits.max_output_bytes} bytes of output",
     }
     stdout, stderr = (bytes(b[: limits.max_output_bytes]) for b in output.values())
@@ -233,7 +301,7 @@ def _supervise(
         stopped_by=stopped_by,
         usage=ResourceUsage(
             cpu_time=cpu_time,
-            memory_peak_mb=memory.megabytes,
+            memory_peak_mb=watch.megabytes,
             wall_time=time.monotonic() - started,
             output_bytes=len(output[process.stdout]),
             was_killed=stopped_by is not None,
@@ -267,6 +335,8 @@ def run_unrestricted_python(code: str, limits: ResourceLimits) -> SandboxOutcome
 
 def _run_interpreter(source: str, stdin: bytes, limits: ResourceLimits) -> SandboxOutcome:
     require_isolation()
+    if limits.max_file_size > 0:
+        _require_file_count()
     python, mounts = _python_mounts()
     return _run(list(mounts), [python, "-I", "-S", "-B", "-c", source], stdin, limits)
 
@@ -274,6 +344,8 @@ def _run_interpreter(source: str, stdin: bytes, limits: ResourceLimits) -> Sandb
 def run_command(argv: list[str], limits: ResourceLimits) -> SandboxOutcome:
     """Run one system command. Only that command exists inside the sandbox."""
     require_isolation()
+    if limits.max_file_size > 0:
+        _require_file_count()
     name = argv[0]
     binary = shutil.which(name, path=SYSTEM_PATH) if "/" not in name else None
     if binary is None:
@@ -307,5 +379,21 @@ def require_isolation() -> None:
     if outcome.returncode != 0 or outcome.stdout.strip() != "isolated":
         raise SandboxUnavailable(
             f"The sandbox self-test failed: {outcome.stderr.strip() or outcome.stdout.strip()}\n"
-            "On Ubuntu 23.10 or later, AppArmor may block user namespaces. See the README."
+            "On Ubuntu 23.10 or later, AppArmor may block user namespaces. When root starts the\n"
+            "sandbox, it runs as nobody, who must be able to read this folder and Python. See the README."
         )
+
+
+@functools.cache
+def _require_file_count() -> None:
+    """Check once that a program which creates too many files is noticed."""
+    python, mounts = _python_mounts()
+    code = "import os\nfor n in range(10**9): os.mkdir(str(n))"
+    outcome = _run(
+        list(mounts),
+        [python, "-I", "-S", "-B", "-c", code],
+        b"",
+        ResourceLimits(max_memory_mb=256, max_file_size=1),
+    )
+    if outcome.stopped_by != "files":
+        raise SandboxUnavailable("Files inside the sandbox cannot be counted, so none may be created.")

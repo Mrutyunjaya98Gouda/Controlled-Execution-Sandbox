@@ -92,6 +92,21 @@ with open("big", "wb") as f:
 print("ESCAPED")"""),
     Attack("fill_memory", "Use 1 GB of memory", """
 x = bytearray(1_000_000_000); print("ESCAPED")"""),
+    Attack("many_files", "Fill the kernel's memory with empty files", """
+import os
+for n in range(5000): os.mkdir(str(n))
+print("ESCAPED")"""),
+    Attack("async_io", "Use up the host's asynchronous I/O", """
+import ctypes, platform
+nr = {{"x86_64": 206, "aarch64": 0}}[platform.machine()]
+context = ctypes.c_ulong(0)
+print("ESCAPED" if ctypes.CDLL(None).syscall(nr, 1, ctypes.byref(context)) == 0 else "")"""),
+    Attack("inotify", "Use up the user's file watchers", """
+import ctypes; print("ESCAPED" if ctypes.CDLL(None).inotify_init1(0) >= 0 else "")"""),
+    Attack("boot_options", "Read the options that the host was started with", """
+print("ESCAPED" if open("/proc/cmdline").read() else "")"""),
+    Attack("root_only", "Read what only the host's root may read", """
+print("ESCAPED" if open("/proc/vmallocinfo").read(1) else "")""", control=False),
     Attack("lift_limits", "Raise its own limits", """
 import resource
 resource.setrlimit(resource.RLIMIT_AS, (-1, -1)); print("ESCAPED")""", control=False),

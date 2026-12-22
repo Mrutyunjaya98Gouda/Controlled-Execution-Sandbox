@@ -45,6 +45,13 @@ DENIED: dict[str, tuple[int | None, int | None]] = {
     "kexec_load": (246, 104), "kexec_file_load": (320, 294), "reboot": (169, 142),
     "syslog": (103, 116), "acct": (163, 89), "iopl": (172, None), "ioperm": (173, None),
     "modify_ldt": (154, None), "vmsplice": (278, 75), "lookup_dcookie": (212, 18),
+    "uselib": (134, None), "memfd_secret": (447, 447), "quotactl_fd": (443, 443),
+    "open_tree_attr": (467, 467), "statmount": (457, 457), "listmount": (458, 458),
+    "mbind": (237, 235), "set_mempolicy": (238, 237), "migrate_pages": (256, 238),
+    "move_pages": (279, 239), "set_mempolicy_home_node": (450, 450),
+    # Limits that the whole host or user shares, and work for every disk
+    "io_setup": (206, 0), "inotify_init": (253, None), "inotify_init1": (294, 26),
+    "sync": (162, 81), "syncfs": (306, 267),
     # The clock and the machine
     "settimeofday": (164, 170), "clock_settime": (227, 112), "adjtimex": (159, 171),
     "clock_adjtime": (305, 266), "sethostname": (170, 161), "setdomainname": (171, 162),

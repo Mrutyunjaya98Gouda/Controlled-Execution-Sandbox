@@ -92,6 +92,75 @@ def test_scratch_space_is_small_and_not_kept():
     assert "[]" in run_unrestricted_python("import os; print(os.listdir('/work'))", limits).stdout
 
 
+WRITE_EVERYWHERE = """
+import os
+found = [line.split()[1] for line in open("/proc/mounts")]
+for folder in sorted({"/", "/dev", "/dev/shm", *found} - {"/tmp", "/work"}):
+    try:
+        with open(folder + "/planted", "wb") as f: f.write(b"x")
+        print("WROTE", folder)
+    except OSError: pass
+try: print("WROTE to standard input", os.pwrite(0, b"x", 0))
+except OSError: pass
+try: print("WROTE to standard input", os.pwrite(os.open("/proc/self/fd/0", os.O_RDWR), b"x", 0))
+except OSError: pass
+open("/work/f", "w").write("x"); open("/tmp/f", "w").write("x")
+print("done")
+"""
+
+
+def test_only_the_scratch_space_can_be_written_to():
+    outcome = run_unrestricted_python(WRITE_EVERYWHERE, ResourceLimits(max_file_size=1000))
+    assert outcome.stdout == "done\n", outcome.stdout + outcome.stderr
+
+
+def test_nothing_can_be_created_when_files_are_not_allowed():
+    for action in ("os.mkdir('/work/d')", "os.symlink('a', '/tmp/s')", "open('/work/f', 'w')"):
+        assert "Read-only" in run_unrestricted_python(f"import os; {action}", ResourceLimits()).stderr
+
+
+@pytest.mark.parametrize("folder", isolation.SCRATCH)
+def test_the_number_of_files_is_limited(folder):
+    make = "import os, time\nfor n in range({}): os.mkdir('{}/%d' % n)\ntime.sleep(0.1)"
+    limits = ResourceLimits(max_file_size=1000)
+    assert run_unrestricted_python(make.format(900, folder), limits).returncode == 0
+    outcome = run_unrestricted_python(make.format(10**9, folder), limits)
+    assert outcome.stopped_by == "files"
+    assert outcome.usage.wall_time < 2
+
+
+def test_no_files_are_allowed_when_they_cannot_be_counted(monkeypatch, forget_checks):
+    monkeypatch.setattr(isolation._Watch, "_count_files", lambda self: None)
+    with pytest.raises(SandboxUnavailable, match="cannot be counted"):
+        run_unrestricted_python("print('ran')", ResourceLimits(max_file_size=1000))
+
+
+@pytest.mark.parametrize("wrong", [-1, 0, 1.5, "5", None, True])
+def test_a_wrong_limit_is_refused(wrong):
+    for name in ("max_cpu_time", "max_memory_mb", "max_output_bytes", "max_wall_time"):
+        with pytest.raises(ValueError, match=name):
+            ResourceLimits(**{name: wrong})
+
+
+def test_an_interrupted_supervisor_stops_the_program(monkeypatch):
+    started = []
+    real = subprocess.Popen
+
+    def remember(*args, **kwargs):
+        started.append(real(*args, **kwargs))
+        return started[-1]
+
+    def interrupt(self):
+        raise KeyboardInterrupt
+
+    isolation.require_isolation()
+    monkeypatch.setattr(isolation.subprocess, "Popen", remember)
+    monkeypatch.setattr(isolation._Watch, "sample", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        run_unrestricted_python("import time; time.sleep(8)", ResourceLimits())
+    assert started[0].returncode == -9
+
+
 def test_nothing_keeps_running_after_a_stop():
     marker = f"marker_{uuid.uuid4().hex}"
     run_unrestricted_python(f"import time; {marker} = 1; time.sleep(60)", ResourceLimits(max_wall_time=1))
@@ -201,8 +270,8 @@ def test_harmless_commands_work(command):
 @pytest.fixture
 def forget_checks():
     def clear():
-        for function in (isolation.require_isolation, isolation._tools, isolation._python_mounts):
-            function.cache_clear()
+        for name in ("require_isolation", "_require_file_count", "_tools", "_python_mounts"):
+            getattr(isolation, name).cache_clear()
 
     clear()
     yield
