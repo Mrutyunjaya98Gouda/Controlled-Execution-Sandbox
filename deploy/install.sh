@@ -84,7 +84,8 @@ systemctl daemon-reload
 token=
 [ -e "$CONFIG/users.json" ] || token=$("$HOME_DIR/bin/$NAME" user add admin --admin --users "$CONFIG/users.json")
 
-if ! systemctl enable -q --now $NAME; then
+systemctl enable -q $NAME
+if ! systemctl restart $NAME || ! systemctl is-active -q $NAME; then
     journalctl -u $NAME -n 20 --no-pager >&2 || true
     if [ "$was_active" = yes ]; then
         echo "The new version does not start. Going back to the old one." >&2

@@ -27,8 +27,8 @@ TasksMax=256
 
 # Whoever breaks out of a run is still a user without rights, who sees little of the system.
 # Some options are missing on purpose, because bubblewrap could then not create its own
-# namespaces and mounts: PrivateUsers, ProtectControlGroups, ProtectKernelTunables, ProtectProc
-# and RestrictNamespaces.
+# namespaces and mounts: PrivateUsers, ProtectControlGroups, ProtectKernelLogs,
+# ProtectKernelTunables, ProtectProc and RestrictNamespaces.
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
@@ -36,7 +36,6 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectClock=yes
-ProtectKernelLogs=yes
 ProtectKernelModules=yes
 LockPersonality=yes
 RestrictRealtime=yes
