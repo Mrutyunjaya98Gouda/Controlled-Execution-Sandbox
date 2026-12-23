@@ -121,7 +121,7 @@ sudo deploy/install-gvisor.sh          # one fixed version, with its checksum
 controlled-sandbox --gvisor run "2 + 2"
 ```
 
-All attacks in the table are also tested with it. A run takes several times as long to start ([figures](docs/ESCAPE_MATRIX.md#cost)). The service uses it if you add `--gvisor` with `sudo systemctl edit controlled-sandbox`. Programs may create files only if control groups are active, because the host cannot count files inside gVisor.
+All attacks in the table are also tested with it. A run takes several times as long to start ([figures](docs/ESCAPE_MATRIX.md#cost)). For the service, follow the first lines of [deploy/gvisor.conf](deploy/gvisor.conf). Programs may create files only if control groups are active, because the host cannot count files inside gVisor.
 
 ### Policy
 

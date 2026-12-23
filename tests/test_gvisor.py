@@ -15,6 +15,7 @@ from controlled_sandbox import gvisor, isolation
 from controlled_sandbox.isolation import SandboxUnavailable, run_command, run_unrestricted_python
 from controlled_sandbox.resource_monitor import ResourceLimits
 from controlled_sandbox.sandbox_engine import SandboxEngine
+from tests.conftest import commands_with
 
 ROOMY = ResourceLimits(max_memory_mb=400)
 
@@ -80,8 +81,7 @@ def test_nothing_is_left_behind(tmp_path, monkeypatch):
     assert run_unrestricted_python("print(1)", ROOMY).stdout == "1\n"
     assert list(tmp_path.iterdir()) == []
     time.sleep(0.3)
-    running = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
-    assert str(tmp_path) not in running
+    assert not commands_with(str(tmp_path))
 
 
 def test_files_need_a_control_group():
@@ -139,11 +139,6 @@ else:
 isolation.run_unrestricted_python("import time; {marker} = 60; time.sleep({marker})", isolation.ResourceLimits())
 """
 
-    def alive():
-        # gVisor's processes name the folder of the run.
-        shown = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
-        return [line for line in shown.splitlines() if folder in line]
-
     folder = str(tmp_path)
     for part in (tmp_path, *tmp_path.parents):
         if part.stat().st_uid == os.getuid() and part != Path("/tmp"):
@@ -154,12 +149,12 @@ isolation.run_unrestricted_python("import time; {marker} = 60; time.sleep({marke
     if moment == "while it runs":
         assert supervisor.stdout.readline() == b"ready\n"
         deadline = time.monotonic() + 10
-        while not any("boot" in line for line in alive()):
-            assert time.monotonic() < deadline
+        while not any("boot" in line for line in commands_with(folder)):
+            assert supervisor.poll() is None and time.monotonic() < deadline, commands_with(folder)
             time.sleep(0.02)
         supervisor.kill()
     assert supervisor.wait(20) == -signal.SIGKILL
     deadline = time.monotonic() + 5
-    while alive():
-        assert time.monotonic() < deadline, alive()
+    while commands_with(folder):
+        assert time.monotonic() < deadline, commands_with(folder)
         time.sleep(0.02)

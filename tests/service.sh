@@ -49,10 +49,7 @@ sudo grep -c '"event_type": "START"' /var/lib/controlled-sandbox/audit_log.jsonl
 if command -v runsc >/dev/null; then
     say "it can use gVisor"
     sudo mkdir -p /etc/systemd/system/controlled-sandbox.service.d
-    printf '[Service]\nExecStart=\nExecStart=%s\n' "/opt/controlled-sandbox/bin/controlled-sandbox --gvisor \
-        --require-control-groups --policy /etc/controlled-sandbox/policy.json \
-        serve --users /etc/controlled-sandbox/users.json" |
-        sudo tee /etc/systemd/system/controlled-sandbox.service.d/gvisor.conf >/dev/null
+    sudo cp deploy/gvisor.conf /etc/systemd/system/controlled-sandbox.service.d/
     sudo systemctl daemon-reload
     sudo systemctl restart controlled-sandbox || fail "it does not start with gVisor"
     expect "$(run '5 * 5')" '"output":"25"'
