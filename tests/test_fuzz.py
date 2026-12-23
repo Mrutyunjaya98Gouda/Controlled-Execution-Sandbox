@@ -6,8 +6,8 @@ FUZZ_SECONDS sets how long each target runs. CI uses more time once a week.
 import json
 import os
 import random
-import re
 import time
+import unicodedata
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -83,7 +83,8 @@ def test_any_text_can_be_checked(engine, text):
 @given(st.text())
 def test_shown_text_has_no_control_characters(text):
     shown = plain(text)
-    assert not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", shown)
+    bidirectional = set("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+    assert not [c for c in shown if c != "\n" and (unicodedata.category(c) == "Cc" or c in bidirectional)]
     shown.encode()
 
 

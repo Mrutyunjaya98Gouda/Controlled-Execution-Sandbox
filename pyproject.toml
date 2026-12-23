@@ -46,6 +46,7 @@ pythonpath = ["."]
 [tool.coverage.run]
 branch = true
 parallel = true
+relative_files = true  # to add up the runs of different users
 source = ["controlled_sandbox"]
 patch = ["subprocess"]
 omit = ["controlled_sandbox/sandbox_runner.py"]  # runs inside the sandbox, where nothing can be measured

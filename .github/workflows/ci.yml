@@ -41,8 +41,6 @@ jobs:
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           systemd-run --user --scope -q -p Delegate=yes env REQUIRE_CONTROL_GROUPS=1 REQUIRE_GVISOR=1 \
             "$(which python)" -m pytest -q --cov
-      - name: Critical code has at least 85 % branch coverage
-        run: python tests/coverage_gate.py
       - name: The same tests without a control group
         run: pytest -q
       - name: The same tests when root starts the sandbox
@@ -50,7 +48,12 @@ jobs:
           # Outside the home folder, which nobody else may read.
           cp -r . /tmp/as-root && cd /tmp/as-root
           sudo systemd-run --scope -q -p Delegate=yes env REQUIRE_CONTROL_GROUPS=1 REQUIRE_GVISOR=1 \
-            "$(which python)" -m pytest -q -p no:cacheprovider
+            "$(which python)" -m pytest -q -p no:cacheprovider --cov
+      - name: Both together cover at least 85 % of the branches of critical code
+        run: |
+          sudo cp /tmp/as-root/.coverage .coverage.root && sudo chown "$(id -u)" .coverage.root
+          coverage combine --append .coverage.root
+          python tests/coverage_gate.py
       - run: python -m benchmarks.escape_matrix >> "$GITHUB_STEP_SUMMARY"
 
   service:
