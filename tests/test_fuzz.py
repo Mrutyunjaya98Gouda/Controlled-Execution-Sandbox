@@ -8,6 +8,7 @@ import os
 import random
 import time
 import unicodedata
+from collections import Counter
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -68,9 +69,12 @@ def test_every_input_gets_an_answer_and_an_entry(engine):
         if len(text) < 2000 and rng.random() < 0.05:
             corpus.append(text)
     assert engine.audit.stats["total_executions"] == count > 100
-    entries = [json.loads(line) for line in open(engine.audit.log_file, encoding="utf-8")]
-    starts = [e["run_id"] for e in entries if e["event_type"] == "START"]
-    assert len(starts) == engine.audit.stats["total_allowed"] and len(entries) == count + len(starts)
+    kinds = Counter()
+    with open(engine.audit.log_file, encoding="utf-8") as log:
+        for line in log:  # one at a time, because a long run writes gigabytes
+            kinds[json.loads(line)["event_type"]] += 1
+    assert kinds["START"] == engine.audit.stats["total_allowed"]
+    assert kinds["EXECUTION"] + kinds["BLOCK"] == count
 
 
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
