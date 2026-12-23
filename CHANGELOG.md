@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- A request with JSON that is nested too deeply is answered with 400. Before, it was 500 and an error in the log. Nothing ran in either case.
+
 ## 2.0.0 (December 2026)
 
 Version 1 ran code in the same process as the program, behind checks that were easy to get past. Version 2 is a new sandbox. Do not use version 1.
