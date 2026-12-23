@@ -44,7 +44,7 @@ ALLOWED: dict[str, tuple[int | None, int | None]] = {
     "symlinkat": (266, 36), "truncate": (76, 45), "ftruncate": (77, 46), "fallocate": (285, 47),
     "fsync": (74, 82), "fdatasync": (75, 83), "chmod": (90, None), "fchmod": (91, 52),
     "fchmodat": (268, 53), "fchmodat2": (452, 452), "umask": (95, 166), "utimensat": (280, 88),
-    "flock": (73, 32), "statfs": (137, 43), "fstatfs": (138, 44), "getxattr": (191, 8),
+    "statfs": (137, 43), "fstatfs": (138, 44), "getxattr": (191, 8),
     "lgetxattr": (192, 9), "fgetxattr": (193, 10), "listxattr": (194, 11), "llistxattr": (195, 12),
     "flistxattr": (196, 13),
     # Memory
@@ -76,7 +76,7 @@ REFUSED = frozenset("""
     chroot clock_adjtime clock_settime clone clone3 connect copy_file_range create_module delete_module
     epoll_create epoll_create1 epoll_ctl epoll_ctl_old epoll_pwait epoll_pwait2 epoll_wait
     epoll_wait_old eventfd eventfd2 execveat fanotify_init fanotify_mark fchown fchownat fchroot
-    file_getattr file_setattr finit_module fork fremovexattr fsconfig fsetxattr fsmount fsopen fspick
+    file_getattr file_setattr finit_module flock fork fremovexattr fsconfig fsetxattr fsmount fsopen fspick
     futex_requeue futex_wait futex_waitv futex_wake futimesat get_kernel_syms get_mempolicy
     get_robust_list get_thread_area getpeername getpmsg getsockname getsockopt getxattrat init_module
     inotify_add_watch inotify_init inotify_init1 inotify_rm_watch io_cancel io_destroy io_getevents
@@ -107,7 +107,9 @@ REFUSED = frozenset("""
 # FIONCLEX, FIOCLEX and TCGETS2.
 _IOCTL_REQUESTS = (0x5401, 0x5413, 0x541B, 0x5421, 0x5450, 0x5451, 0x802C542A)
 # F_SETLEASE, F_NOTIFY and F_SETPIPE_SZ. The last one makes a pipe hold up to 1 MB of the kernel's memory.
-_REFUSED_FCNTL_COMMANDS = (1024, 1026, 1031)
+# Then the locks (F_GETLK, F_SETLK, F_SETLKW and the same for open files). A lock on a library, which
+# needs no right to write, holds on the host too: it could block a program there, or signal another run.
+_REFUSED_FCNTL_COMMANDS = (1024, 1026, 1031, 5, 6, 7, 36, 37, 38)
 
 _ARCHITECTURES = {"x86_64": (0, 0xC000003E), "aarch64": (1, 0xC00000B7)}
 

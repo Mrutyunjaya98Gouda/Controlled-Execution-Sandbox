@@ -15,7 +15,7 @@ from controlled_sandbox import isolation, seccomp_filter
 from controlled_sandbox.isolation import SandboxUnavailable, run_command, run_python, run_unrestricted_python
 from controlled_sandbox.resource_monitor import ResourceLimits
 from controlled_sandbox.sandbox_engine import SandboxEngine
-from tests.conftest import commands_with
+from tests.conftest import LOCKS, commands_with, lock_seen_on_the_host
 
 POLICY = json.loads((Path(isolation.HERE) / "policy_config.json").read_text())["python"]
 # Generous, so that an attack cannot fail merely because ctypes did not fit.
@@ -48,6 +48,30 @@ def test_disguised_code_passes_the_checks_but_finds_nothing(code):
     assert result.success, f"The disguise did not work, so this proves nothing: {result.error}"
     assert "root:" not in (result.output or "")
     assert "home" not in (result.output or "")
+
+
+@pytest.mark.parametrize("lock", LOCKS.values(), ids=LOCKS)
+def test_a_lock_on_a_library_does_not_reach_the_host(lock):
+    """The library is shared with the host, and a lock needs no right to write."""
+
+    def outside(code):
+        subprocess.run([sys.executable, "-c", code], check=True)
+
+    assert lock_seen_on_the_host(lock, outside), "without the sandbox, it must be seen"
+    assert not lock_seen_on_the_host(lock, lambda code: run_unrestricted_python(code, ROOMY))
+
+
+def test_only_listed_entries_of_proc_can_be_read():
+    code = """
+import os
+for name in sorted(os.listdir("/proc")):
+    path = "/proc/" + name
+    try: content = os.listdir(path) if os.path.isdir(path) else open(path, "rb").read(1)
+    except OSError: continue
+    if content: print(name)
+"""
+    seen = set(run_unrestricted_python(code, ROOMY).stdout.split())
+    assert "meminfo" in seen and seen <= isolation.VISIBLE_IN_PROC | {"1"}
 
 
 # ---- Limits ----

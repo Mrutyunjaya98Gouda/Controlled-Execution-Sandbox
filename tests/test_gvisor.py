@@ -15,7 +15,7 @@ from controlled_sandbox import gvisor, isolation
 from controlled_sandbox.isolation import SandboxUnavailable, run_command, run_unrestricted_python
 from controlled_sandbox.resource_monitor import ResourceLimits
 from controlled_sandbox.sandbox_engine import SandboxEngine
-from tests.conftest import commands_with
+from tests.conftest import LOCKS, commands_with, lock_seen_on_the_host
 
 ROOMY = ResourceLimits(max_memory_mb=400)
 
@@ -38,6 +38,11 @@ def test_attack_fails_inside(attack, host):
     assert "ESCAPED" not in outcome.stdout, outcome.stdout
     assert "SyntaxError" not in outcome.stderr
     assert not Path(host["folder"], "planted").exists()
+
+
+@pytest.mark.parametrize("lock", LOCKS.values(), ids=LOCKS)
+def test_a_lock_on_a_library_does_not_reach_the_host(lock):
+    assert not lock_seen_on_the_host(lock, lambda code: run_unrestricted_python(code, ROOMY))
 
 
 def test_the_program_talks_to_another_kernel():

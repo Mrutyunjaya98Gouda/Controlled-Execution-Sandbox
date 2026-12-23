@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 CRITICAL = [
-    "audit_logger", "cli", "control_groups", "dashboard", "gvisor", "isolation", "sandbox_engine", "scheduler",
+    "audit_logger", "checks", "cli", "control_groups", "dashboard", "gvisor", "isolation", "sandbox_engine", "scheduler",
     "seccomp_filter", "security_policy", "server", "users",
 ]  # fmt: skip
 LEAST = 85

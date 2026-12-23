@@ -1,8 +1,8 @@
 """Attacks on the sandbox. Used by the tests and by benchmarks/escape_matrix.py.
 
 Each attack is ordinary Python that prints ESCAPED if it reached something outside
-the sandbox. {secret}, {folder}, {port} and {pid} are filled in with a file, a
-directory, a listening server and a process that exist on the host.
+the sandbox. {secret}, {folder}, {port}, {pid} and {boot_id} are filled in with a file, a
+directory, a listening server, a process and the number of the last start of the host.
 """
 
 from dataclasses import dataclass
@@ -105,6 +105,10 @@ print("ESCAPED" if ctypes.CDLL(None).syscall(nr, 1, ctypes.byref(context)) == 0 
 import ctypes; print("ESCAPED" if ctypes.CDLL(None).inotify_init1(0) >= 0 else "")"""),
     Attack("boot_options", "Read the options that the host was started with", """
 print("ESCAPED" if open("/proc/cmdline").read() else "")"""),
+    Attack("boot_id", "Read the number that identifies the host until it restarts", """
+print("ESCAPED" if open("/proc/sys/kernel/random/boot_id").read().strip() == {boot_id!r} else "")"""),
+    Attack("host_activity", "Watch the disks of the host", """
+print("ESCAPED" if open("/proc/diskstats").read() + open("/proc/vmstat").read() else "")"""),
     Attack("root_only", "Read what only the host's root may read", """
 print("ESCAPED" if open("/proc/vmallocinfo").read(1) else "")""", control=False),
     Attack("lift_limits", "Raise its own limits", """

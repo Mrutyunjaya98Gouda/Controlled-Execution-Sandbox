@@ -89,16 +89,6 @@ class FilesystemGuard:
         """Accept paths in the given directories. The default is the sandbox's /work."""
         self.allowed_dirs = [os.path.normpath(d) for d in (allowed_dirs or [self.WORK_DIR])]
 
-        self._check_count = 0
-        self._block_count = 0
-
-    @property
-    def stats(self) -> dict:
-        return {
-            "total_checks": self._check_count,
-            "total_blocked": self._block_count,
-            "allowed_directories": self.allowed_dirs,
-        }
 
     def validate_path(self, path: str) -> PathVerdict:
         """
@@ -110,14 +100,12 @@ class FilesystemGuard:
         Returns:
             PathVerdict with the validation result.
         """
-        self._check_count += 1
 
         # Resolve relative parts such as ..
         try:
             # Paths are meant inside the sandbox, so the host's links do not matter.
             resolved = os.path.normpath(os.path.join(self.WORK_DIR, os.path.expanduser(path)))
         except (ValueError, OSError) as e:
-            self._block_count += 1
             return PathVerdict(
                 allowed=False,
                 severity=Severity.BLOCKED,
@@ -127,7 +115,6 @@ class FilesystemGuard:
         # Check against sensitive paths (ensure full component match)
         for sensitive in self.SENSITIVE_PATHS:
             if resolved == sensitive or resolved.startswith(sensitive + os.sep):
-                self._block_count += 1
                 return PathVerdict(
                     allowed=False,
                     severity=Severity.BLOCKED,
@@ -140,7 +127,6 @@ class FilesystemGuard:
         for part in path_parts:
             for pattern in self.SENSITIVE_PATTERNS:
                 if part == pattern or part.startswith(pattern):
-                    self._block_count += 1
                     return PathVerdict(
                         allowed=False,
                         severity=Severity.BLOCKED,
@@ -155,7 +141,6 @@ class FilesystemGuard:
         )
 
         if not in_allowed:
-            self._block_count += 1
             return PathVerdict(
                 allowed=False,
                 severity=Severity.BLOCKED,
@@ -199,8 +184,9 @@ class FilesystemGuard:
         import re
         paths = []
 
-        # Match quoted strings that look like paths
-        string_pattern = re.compile(r'''['"]((?:/[\w\-.]+)+/?|(?:\.\.?/[\w\-.]+)+/?)['"]''')
+        # Match quoted strings that look like paths. Each character can match in one way only.
+        # An earlier pattern needed twice the time for every two more parts of a path.
+        string_pattern = re.compile(r'''['"]((?:\.\.?)?(?:/[\w\-.]+)+/?)['"]''')
         for match in string_pattern.finditer(code):
             paths.append(match.group(1))
 

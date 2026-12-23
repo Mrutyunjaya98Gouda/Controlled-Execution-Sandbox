@@ -66,21 +66,6 @@ class InputParser:
     # Control characters that should never appear in valid input
     CONTROL_CHAR_PATTERN = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 
-    def __init__(self):
-        self._parse_count = 0
-        self._reject_count = 0
-
-    @property
-    def stats(self) -> dict:
-        return {
-            "total_parsed": self._parse_count,
-            "total_rejected": self._reject_count,
-            "acceptance_rate": (
-                f"{((self._parse_count - self._reject_count) / self._parse_count * 100):.1f}%"
-                if self._parse_count > 0 else "N/A"
-            ),
-        }
-
     def parse(self, raw_input: str) -> ParsedInput:
         """
         Parse and classify user input.
@@ -91,14 +76,11 @@ class InputParser:
         Returns:
             ParsedInput with classification and validation results.
         """
-        self._parse_count += 1
-
         # Stage 1: Sanitize
         cleaned = self._sanitize(raw_input)
 
         # Reject empty input
         if not cleaned:
-            self._reject_count += 1
             return ParsedInput(
                 raw_input=raw_input,
                 input_type=InputType.UNKNOWN,
@@ -109,7 +91,6 @@ class InputParser:
 
         # Half of a character pair, which JSON can contain, cannot be passed on as text.
         if any("\ud800" <= character <= "\udfff" for character in cleaned):
-            self._reject_count += 1
             return ParsedInput(
                 raw_input=raw_input,
                 input_type=InputType.UNKNOWN,
@@ -120,7 +101,6 @@ class InputParser:
 
         # Reject oversized input
         if len(cleaned) > self.MAX_INPUT_LENGTH:
-            self._reject_count += 1
             return ParsedInput(
                 raw_input=raw_input,
                 input_type=InputType.UNKNOWN,
@@ -134,9 +114,6 @@ class InputParser:
 
         # Stage 3: Validate
         is_valid, syntax_error = self._validate(cleaned, input_type)
-
-        if not is_valid:
-            self._reject_count += 1
 
         return ParsedInput(
             raw_input=raw_input,

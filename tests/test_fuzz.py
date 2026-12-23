@@ -24,7 +24,7 @@ from controlled_sandbox.shell import plain
 from controlled_sandbox.users import Users, UsersError
 
 SECONDS = float(os.environ.get("FUZZ_SECONDS", "3"))
-SEEDS = [a.code.format(secret="/etc/x", folder="/etc", port=1, pid=1) for a in ATTACKS] + [
+SEEDS = [a.code.format(secret="/etc/x", folder="/etc", port=1, pid=1, boot_id="x") for a in ATTACKS] + [
     *DISGUISED.values(), "2 + 2", "!echo a 'b c' \"d\"", "$date", "!head -n 1 ../x", "lambda x: (yield)",
     "f'{x!r:>{w}}'", "f'{x:\\u12}'", "match x:\n case [1, *_]: pass", "async def f():\n await g()", "x = '''\n", "!", "$", "\\",
 ]  # fmt: skip

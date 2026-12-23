@@ -72,7 +72,7 @@ class AuditLogger:
     """
 
     def __init__(self, log_dir: Optional[str] = None, max_entries: int = 10_000,
-                 max_bytes: int = 10 * 1024 * 1024):
+                 max_bytes: int = 50 * 1024 * 1024):
         log_dir = log_dir or default_folder()
         try:
             os.makedirs(log_dir, mode=0o700, exist_ok=True)
@@ -136,7 +136,8 @@ class AuditLogger:
     def log_start(self, run_id: str, user: str, input_text: str) -> None:
         """Record a run before it begins, so that there is no run without an entry.
 
-        A start without a result means that the sandbox was stopped in between.
+        A start without a result means that the sandbox was stopped in between. The input is
+        kept in full, so that nobody can hide code behind a long harmless beginning.
         """
         self._write({
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -144,7 +145,7 @@ class AuditLogger:
             "event_type": "START",
             "run_id": run_id,
             "user": user,
-            "input_text": input_text[:500],
+            "input_text": input_text,
         })
 
     def check(self) -> None:
@@ -177,14 +178,14 @@ class AuditLogger:
             timestamp=datetime.now(timezone.utc).isoformat(),
             session_id=self.session_id,
             event_type="EXECUTION" if verdict == "ALLOWED" else "BLOCK",
-            input_text=input_text[:500],  # Truncate long inputs for the log
+            input_text=input_text[:500],  # log_start() has kept all of what ran
             input_type=input_type,
             verdict=verdict,
             severity=severity,
             details=details or {},
             resource_usage=resource_usage,
             execution_result=result[:1000] if result else None,  # Truncate long results
-            violations=violations or [],
+            violations=[v[:500] for v in violations or []],  # they can quote the input
             duration_ms=duration_ms,
             user=user,
             run_id=run_id,
