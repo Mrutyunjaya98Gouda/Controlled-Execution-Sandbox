@@ -1,6 +1,6 @@
 # Readiness
 
-State: **beta**. Two gates are open, and both need the first release. There has been no independent security review. A separate reviewer attacked the project before its first release and found one serious fault, which is fixed. But that reviewer was an AI too, like the author of most of the code.
+State: **beta**. Every gate passed with [version 2.0.0](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/releases/tag/v2.0.0). It stays a beta because it is new. There has been no independent security review. A separate reviewer attacked the project before its first release and found one serious fault, which is fixed. But that reviewer was an AI too, like the author of most of the code.
 
 CI is [this workflow](../.github/workflows/ci.yml). Its newest runs are [here](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/actions/workflows/ci.yml?query=branch%3Amaster).
 
@@ -13,10 +13,10 @@ CI is [this workflow](../.github/workflows/ci.yml). Its newest runs are [here](h
 | 5. Failure | Passed | Killed: `test_a_killed_server_leaves_a_trace_and_can_start_again`, and under systemd in `tests/service.sh`. Full disk: a real file system in `test_a_full_disk_stops_new_runs_and_damages_no_entry`. Lost client: `test_a_client_that_leaves_the_queue_is_forgotten`. The sandbox itself uses no network. Damaged log, policy and users file: `test_faults.py` and fuzzing |
 | 6. Build | Passed | Dependencies are locked with hashes. `./check.sh` installs them and runs everything that does not change the system |
 | 7. CI | Passed | Ubuntu 24.04 on x86_64 and ARM64, with Python 3.11 and 3.13. The README names only Linux on these two |
-| 8. Supply chain | **Open** | Done: `pip-audit` without a finding, actions pinned to commits, CodeQL, Dependabot, gVisor pinned with a checksum, a wheel that builds twice to the same bytes. Open: SBOM, checksums and provenance. The [release workflow](../.github/workflows/release.yml) makes them. Its commands were rehearsed without publishing, but it has not run on GitHub yet |
+| 8. Supply chain | Passed | `pip-audit` without a finding, actions pinned to commits, CodeQL, Dependabot, gVisor pinned with a checksum, a wheel that builds twice to the same bytes. The release has an SBOM, checksums and provenance, made by [this run](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/actions/runs/51329744700). CodeQL has one open alert, about a pattern that is wide on purpose |
 | 9. Operation | Passed | JSON messages, `GET /health`, and tested backup, restore, upgrade, and return to the old version if the new one does not start (`tests/service.sh`) |
 | 10. Performance | Passed | `benchmarks/load.py`, up to 64 clients. The numbers and the machine are in the [README](../README.md#speed) |
-| 11. Release | **Open** | There is no release yet |
+| 11. Release | Passed | [2.0.0](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/releases/tag/v2.0.0), a pre-release. Its files were installed in an empty `python:3.13-slim` container without a network, where an ordinary user ran programs and the server. To check where a file comes from: `gh attestation verify FILE --repo Mrutyunjaya98Gouda/Controlled-Execution-Sandbox` |
 | 12. Documentation | Passed | [README](../README.md), [settings and troubleshooting](OPERATIONS.md), [architecture](THREAT_MODEL.md#parts-and-trust), [decisions](DECISIONS.md), [SECURITY.md](../SECURITY.md), [CONTRIBUTING.md](../CONTRIBUTING.md), [licence](../LICENSE) |
 
 ## Not tested
@@ -28,3 +28,4 @@ CI is [this workflow](../.github/workflows/ci.yml). Its newest runs are [here](h
 - Going back from a newer release to an older one, because there is only one version
 - Load for more than a few minutes, and more than 64 clients
 - A real power cut. The log is not forced to the disk after each entry, so the last ones can be lost then
+- The signature of the provenance. Its content names the right workflow and commit, but the machine that checked it could not reach the signing service
