@@ -1,8 +1,11 @@
 """The same attacks and limits with gVisor. Skipped without it, or fails if REQUIRE_GVISOR is set."""
 
 import os
+import signal
 import subprocess
+import sys
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -118,3 +121,45 @@ def test_missing_gvisor_is_an_error(monkeypatch):
     monkeypatch.setattr(gvisor, "find", lambda: None)
     with pytest.raises(SandboxUnavailable, match="runsc"):
         SandboxEngine(use_gvisor=True)
+
+
+@pytest.mark.parametrize("moment", ["before it starts", "while it runs"])
+def test_a_program_ends_with_its_supervisor(moment, tmp_path):
+    marker = f"seconds_{uuid.uuid4().hex}"
+    die = "lambda *a: os.kill(os.getpid(), signal.SIGKILL)"
+    code = f"""
+import os, signal
+from controlled_sandbox import isolation
+isolation.use_gvisor()
+isolation.require_isolation()
+if {moment == "while it runs"}:
+    print("ready", flush=True)
+else:
+    isolation._Watch = {die}
+isolation.run_unrestricted_python("import time; {marker} = 60; time.sleep({marker})", isolation.ResourceLimits())
+"""
+
+    def alive():
+        # gVisor's processes name the folder of the run.
+        shown = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+        return [line for line in shown.splitlines() if folder in line]
+
+    folder = str(tmp_path)
+    for part in (tmp_path, *tmp_path.parents):
+        if part.stat().st_uid == os.getuid() and part != Path("/tmp"):
+            part.chmod(part.stat().st_mode | 0o011)
+    supervisor = subprocess.Popen(
+        [sys.executable, "-c", code], cwd=isolation.HERE.parent, stdout=subprocess.PIPE, env={"TMPDIR": folder}
+    )
+    if moment == "while it runs":
+        assert supervisor.stdout.readline() == b"ready\n"
+        deadline = time.monotonic() + 10
+        while not any("boot" in line for line in alive()):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        supervisor.kill()
+    assert supervisor.wait(20) == -signal.SIGKILL
+    deadline = time.monotonic() + 5
+    while alive():
+        assert time.monotonic() < deadline, alive()
+        time.sleep(0.02)

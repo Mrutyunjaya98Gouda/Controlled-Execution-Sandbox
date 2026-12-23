@@ -105,6 +105,8 @@ class Bundle:
         """Waits for a line from the descriptor hold, then runs. If the supervisor dies before, it ends."""
         wait = f'read -r _ </proc/self/fd/{hold} || exit 1; exec "$@"'
         return [
+            # Without this, the program would keep running if the supervisor is killed later.
+            shutil.which("setpriv", path=SEARCH_PATH) or "setpriv", "--pdeathsig", "KILL",
             "/bin/sh", "-c", wait, "sh",
             find() or "runsc", "--root", str(self.path / "state"), "--network=none", "--ignore-cgroups",
             "--oci-seccomp", "--overlay2=none", "--host-settings=ignore",
