@@ -106,7 +106,10 @@ def create_app(users: Users | None = None, engine: SandboxEngine | None = None) 
     @app.post("/api/execute")
     def execute():
         # A JSON content type cannot be sent from another website without permission.
-        data = request.get_json(silent=True)
+        try:
+            data = request.get_json(silent=True)
+        except RecursionError:  # nested too deeply for the parser of JSON
+            data = None
         user_input = data.get("input") if isinstance(data, dict) else None
         if not isinstance(user_input, str) or not user_input.strip():
             return jsonify({"error": "Send JSON with a non-empty 'input' text"}), 400

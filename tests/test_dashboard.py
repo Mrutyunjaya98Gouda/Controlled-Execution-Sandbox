@@ -29,6 +29,8 @@ def test_a_run_reports_real_usage(local):
 def test_bad_requests(local):
     for body in ({}, {"input": ""}, {"input": 5}, []):
         assert local.post("/api/execute", json=body).status_code == 400
+    for deep in ("[" * 60_000, '{"a":' * 12_000):
+        assert local.post("/api/execute", data=deep, content_type="application/json").status_code == 400
     # What a form on another website could send.
     assert local.post("/api/execute", data='{"input": "2"}', content_type="text/plain").status_code == 400
     assert local.post("/api/execute", json={"input": "x" * 70_000}).status_code in (400, 413)
