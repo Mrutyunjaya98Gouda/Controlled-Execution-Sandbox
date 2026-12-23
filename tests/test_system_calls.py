@@ -112,7 +112,9 @@ PASS_EVERY_FILTER = {"x86_64": {335: "uretprobe", 336: "uprobe"}, "aarch64": {}}
 def test_calls_that_pass_the_filter_do_nothing(number):
     outcome = run_unrestricted_python(CALL_EVERYTHING.format(numbers=[number]), ROOMY)
     if outcome.returncode == 0:
-        assert json.loads(outcome.stdout)[str(number)] in ([-1, 1], [-1, 6]), "neither refused nor ENXIO"
+        # An older kernel refuses it, and newer ones differ in which error they give.
+        result, error = json.loads(outcome.stdout)[str(number)]
+        assert result == -1 and error in (1, 6, 71), error  # EPERM, ENXIO, EPROTO
     else:
         assert outcome.returncode == 128 + signal.SIGILL
 
@@ -208,9 +210,13 @@ def _from_headers() -> dict[str, dict[str, int]]:
     """The headers of this machine, which describe only its own architecture."""
     header = '#include <asm/unistd.h>\n'
     done = subprocess.run(["cc", "-E", "-dM", "-"], input=header, capture_output=True, text=True, check=True)
-    values = dict(re.findall(r"^#define __NR(?:3264)?_(\w+) (\w+)$", done.stdout, re.MULTILINE))
-    # Some are defined by the name of another one.
-    found = {name: values.get(re.sub(r"^__NR(3264)?_", "", v), v) for name, v in values.items()}
+    values = dict(re.findall(r"^#define (__NR(?:3264)?_\w+) (\w+)$", done.stdout, re.MULTILINE))
+    # Some are defined by the name of another one: __NR_newfstatat is __NR3264_fstatat.
+    found = {
+        name.removeprefix("__NR_"): values.get(value, value)
+        for name, value in values.items()
+        if name.startswith("__NR_")
+    }
     ignored = {"syscalls", "arch_specific_syscall"}
     return {platform.machine(): {n: int(v) for n, v in found.items() if v.isdigit() and n not in ignored}}
 
