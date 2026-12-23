@@ -21,7 +21,8 @@ exec 9>/run/$NAME-install.lock
 flock -n 9 || { echo "Another installation is running." >&2; exit 1; }
 
 remove() {
-    systemctl disable --now $NAME 2>/dev/null || true
+    systemctl stop $NAME 2>/dev/null || true
+    systemctl disable $NAME 2>/dev/null || true
     rm -rf "$HOME_DIR" "$HOME_DIR.old" "$HOME_DIR.new" "$UNIT"
     systemctl daemon-reload
     if grep -qs "$MARK" $APPARMOR; then
