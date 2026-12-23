@@ -37,7 +37,15 @@ case "${1:-}" in
     --purge)
         remove
         rm -rf "$CONFIG" "$STATE"
-        ! id $NAME >/dev/null 2>&1 || userdel $NAME
+        if id $NAME >/dev/null 2>&1; then
+            # The last process of the service can still be listed for a moment.
+            tries=0
+            until userdel $NAME 2>/dev/null; do
+                tries=$((tries + 1))
+                [ $tries -lt 20 ] || { userdel $NAME; exit 1; }
+                sleep 0.5
+            done
+        fi
         echo "Removed everything."
         exit ;;
     *) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 1 ;;
