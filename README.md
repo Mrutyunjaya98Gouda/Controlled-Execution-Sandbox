@@ -150,7 +150,7 @@ Measured with `python -m benchmarks.load` on a virtual machine with 4 processors
 | 32 | 94 | 365 ms | 398 ms | 0 | 28 | 1577 ms |
 | 64 | 72 | 560 ms | 655 ms | 1798 | 26 | 1866 ms |
 
-No request failed. With 64 clients, the queue of 32 is full, and the server refuses the rest at once instead of slowing down. It used 48 MB of memory, and each process for the checks about 20 MB more.
+No request failed. With 64 clients, the queue of 32 is full, and the server refuses the rest at once instead of slowing down. It used 48 MB of memory, and each process for the checks about 16 MB more.
 
 ## Test
 

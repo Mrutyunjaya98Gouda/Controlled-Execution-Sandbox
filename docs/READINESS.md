@@ -1,6 +1,6 @@
 # Readiness
 
-State: **beta**. Two gates are open, and both need the first release. There has been no independent security review.
+State: **beta**. Two gates are open, and both need the first release. There has been no independent security review. A separate reviewer attacked the project before its first release and found one serious fault, which is fixed. But that reviewer was an AI too, like the author of most of the code.
 
 CI is [this workflow](../.github/workflows/ci.yml). Its newest runs are [here](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/actions/workflows/ci.yml?query=branch%3Amaster).
 
