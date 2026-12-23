@@ -64,6 +64,12 @@ async function executeCode() {
         });
 
         const result = await response.json();
+        if (!response.ok) {
+            // Nothing was run, for example because too many runs are waiting.
+            resetPipeline();
+            displayResult({ allowed: true, success: false, error: result.error });
+            return;
+        }
         displayResult(result);
         animatePipelineResult(result);
         refreshStats();

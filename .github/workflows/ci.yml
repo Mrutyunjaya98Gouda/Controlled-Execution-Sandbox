@@ -38,10 +38,18 @@ jobs:
           sudo systemctl reload apparmor
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
-      - run: pytest -q
+      - name: Tests as an ordinary user, in a delegated control group
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          systemd-run --user --scope -q -p Delegate=yes env REQUIRE_CONTROL_GROUPS=1 \
+            "$(which python)" -m pytest -q
+      - name: The same tests without a control group
+        run: pytest -q
       - name: The same tests when root starts the sandbox
         run: |
           # Outside the home folder, which nobody else may read.
           cp -r . /tmp/as-root && cd /tmp/as-root
-          sudo "$(which python)" -m pytest -q -p no:cacheprovider
+          sudo systemd-run --scope -q -p Delegate=yes env REQUIRE_CONTROL_GROUPS=1 \
+            "$(which python)" -m pytest -q -p no:cacheprovider
       - run: python -m benchmarks.escape_matrix >> "$GITHUB_STEP_SUMMARY"

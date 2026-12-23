@@ -8,10 +8,12 @@ A sandboxed program
 - has no network, sees no other process, and has no privileges
 - cannot start another process or thread, or open a socket (seccomp)
 - has limits on CPU time, elapsed time, memory, file size and output
+- shares a memory limit with all other runs, where control groups are available
 
 If any part of this cannot be set up, nothing runs.
 """
 
+import contextlib
 import fcntl
 import functools
 import json
@@ -28,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import seccomp_filter
+from control_groups import ControlGroups, ControlGroupsUnavailable, RunGroup
 from resource_monitor import ResourceLimits, ResourceUsage
 
 HERE = Path(__file__).resolve().parent
@@ -38,6 +41,7 @@ SCRATCH_BYTES = 8 * 1024 * 1024  # each
 MAX_FILES = 1000
 SAMPLE_SECONDS = 0.02
 NOBODY = 65534
+PROCESSES_PER_RUN = 1
 # From linux/fcntl.h, because some builds of Python lack them in the fcntl module.
 _F_ADD_SEALS = 1033
 _ALL_SEALS = 0x1 | 0x2 | 0x4 | 0x8  # the seals, the size (both ways) and the content are final
@@ -58,7 +62,7 @@ class SandboxOutcome:
     stdout: str
     stderr: str
     usage: ResourceUsage
-    stopped_by: str | None = None  # "output", "time", "files", "cpu" or None
+    stopped_by: str | None = None  # "output", "time", "files", "cpu", "memory" or None
 
 
 @functools.cache
@@ -104,8 +108,8 @@ def _python_mounts() -> tuple[str, tuple[str, ...]]:
     return python, tuple(arguments)
 
 
-def _limit_arguments(limits: ResourceLimits) -> list[str]:
-    memory = limits.max_memory_mb * 1024 * 1024
+def _limit_arguments(limits: ResourceLimits, address_space_mb: int) -> list[str]:
+    memory = address_space_mb * 1024 * 1024
     return [
         # The first process of a PID namespace ignores the soft limit's signal, so
         # both limits are the same and the kernel ends the process.
@@ -136,7 +140,34 @@ def _scratch_arguments(limits: ResourceLimits) -> list[str]:
     return arguments
 
 
-def _run(mounts: list[str], command: list[str], stdin: bytes, limits: ResourceLimits) -> SandboxOutcome:
+def _run(
+    mounts: list[str],
+    command: list[str],
+    stdin: bytes,
+    limits: ResourceLimits,
+    address_space_mb: int | None = None,
+) -> SandboxOutcome:
+    """address_space_mb differs from the limits only to test the control groups."""
+    if _groups is None:
+        return _run_in_group(mounts, command, stdin, limits, address_space_mb, None)
+    try:
+        group = _groups.create(limits.max_memory_mb, PROCESSES_PER_RUN)
+    except OSError as e:
+        raise SandboxUnavailable(f"The control group for this run could not be created: {e}") from e
+    try:
+        return _run_in_group(mounts, command, stdin, limits, address_space_mb, group)
+    finally:
+        group.close()
+
+
+def _run_in_group(
+    mounts: list[str],
+    command: list[str],
+    stdin: bytes,
+    limits: ResourceLimits,
+    address_space_mb: int | None,
+    group: RunGroup | None,
+) -> SandboxOutcome:
     bwrap, prlimit = _tools()
     try:
         program = seccomp_filter.build()
@@ -150,12 +181,19 @@ def _run(mounts: list[str], command: list[str], stdin: bytes, limits: ResourceLi
         stdin_fd, seccomp_fd = descriptors
         info_read, info_write = os.pipe()
         descriptors.append(info_write)
+        # The program does not start before something is written to this pipe. bubblewrap gets both
+        # ends as one descriptor. With the read end alone, it would also start the program when this
+        # process dies, and the program would then run without a supervisor.
+        hold_read, hold_write = os.pipe()
+        descriptors.append(hold_read)
+        hold = os.open(f"/proc/self/fd/{hold_read}", os.O_RDWR | os.O_CLOEXEC)
+        descriptors.append(hold)
         hidden = [f"/proc/{name}" for name in HIDDEN_IN_PROC if os.path.exists(f"/proc/{name}")]
         arguments = [
-            prlimit, *_limit_arguments(limits), bwrap,
+            prlimit, *_limit_arguments(limits, address_space_mb or limits.max_memory_mb), bwrap,
             "--unshare-all", "--unshare-user", "--disable-userns",
             # Without this, bubblewrap exits before it collects the program's CPU usage.
-            "--as-pid-1", "--info-fd", str(info_write),
+            "--as-pid-1", "--info-fd", str(info_write), "--block-fd", str(hold),
             "--uid", str(NOBODY), "--gid", str(NOBODY), "--hostname", "sandbox",
             "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv",
             "--setenv", "PATH", "/bin", "--setenv", "HOME", "/work",
@@ -179,7 +217,7 @@ def _run(mounts: list[str], command: list[str], stdin: bytes, limits: ResourceLi
                 stdin=stdin_fd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                pass_fds=[seccomp_fd, info_write],
+                pass_fds=[seccomp_fd, info_write, hold],
                 env={},
                 cwd="/",
                 start_new_session=True,
@@ -187,32 +225,45 @@ def _run(mounts: list[str], command: list[str], stdin: bytes, limits: ResourceLi
             )
         except (OSError, subprocess.SubprocessError) as e:
             os.close(info_read)
+            os.close(hold_write)
             raise SandboxUnavailable(f"The sandbox could not be started: {e}") from e
     finally:
         for fd in descriptors:
             os.close(fd)
     try:
-        return _supervise(process, limits, started, info_read)
+        watch = _Watch(info_read, group)
+        if group is not None and watch.pid is not None:
+            try:
+                group.add(watch.pid)
+            except OSError as e:
+                raise SandboxUnavailable(f"The program could not be put into its control group: {e}") from e
+        with contextlib.suppress(BrokenPipeError):  # bubblewrap has failed, and its message follows
+            os.write(hold_write, b"x")
+        return _supervise(process, limits, started, watch)
     except BaseException:
         # For example Ctrl+C. Nothing may keep running without supervision.
         if process.returncode is None:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
         raise
+    finally:
+        os.close(hold_write)
 
 
 class _Watch:
     """Samples the program from outside, so that the program cannot forge the result."""
 
-    def __init__(self, info_fd: int):
+    def __init__(self, info_fd: int, group: RunGroup | None):
         with os.fdopen(info_fd, "rb") as f:
-            info = f.read()  # ends when bubblewrap has started the program, or has failed
-        self._process = f"/proc/{json.loads(info)['child-pid']}" if info else None
+            info = f.read()  # ends when bubblewrap has created the process, or has failed
+        self.pid = json.loads(info)["child-pid"] if info else None
+        self.group = group
+        self._process = f"/proc/{self.pid}"
         self.megabytes = 0.0
         self.files = 0
 
     def sample(self) -> None:
-        if self._process is None:
+        if self.pid is None:
             return
         self._count_files()
         try:
@@ -237,11 +288,10 @@ class _Watch:
 
 
 def _supervise(
-    process: subprocess.Popen, limits: ResourceLimits, started: float, info_fd: int
+    process: subprocess.Popen, limits: ResourceLimits, started: float, watch: _Watch
 ) -> SandboxOutcome:
     """Collect a bounded amount of output and stop the sandbox at any limit."""
     deadline = started + limits.max_wall_time
-    watch = _Watch(info_fd)
     output = {process.stdout: bytearray(), process.stderr: bytearray()}
     stopped_by = None
     with selectors.DefaultSelector() as selector:
@@ -287,9 +337,15 @@ def _supervise(
     killed = process.returncode == 128 + signal.SIGKILL
     if stopped_by is None and killed and cpu_time >= limits.max_cpu_time - 0.1:
         stopped_by = "cpu"
+    memory_peak = watch.megabytes
+    if watch.group is not None:
+        if stopped_by is None and watch.group.ran_out_of_memory():
+            stopped_by = "memory"
+        memory_peak = watch.group.peak_megabytes() or memory_peak
     reasons = {
         "time": f"Ran longer than {limits.max_wall_time} seconds",
         "cpu": f"Used more than {limits.max_cpu_time} seconds of CPU time",
+        "memory": f"Used more memory than allowed ({limits.max_memory_mb} MB for each run)",
         "files": f"Created more than {MAX_FILES} files",
         "output": f"Wrote more than {limits.max_output_bytes} bytes of output",
     }
@@ -301,7 +357,7 @@ def _supervise(
         stopped_by=stopped_by,
         usage=ResourceUsage(
             cpu_time=cpu_time,
-            memory_peak_mb=watch.megabytes,
+            memory_peak_mb=memory_peak,
             wall_time=time.monotonic() - started,
             output_bytes=len(output[process.stdout]),
             was_killed=stopped_by is not None,
@@ -397,3 +453,48 @@ def _require_file_count() -> None:
     )
     if outcome.stopped_by != "files":
         raise SandboxUnavailable("Files inside the sandbox cannot be counted, so none may be created.")
+
+
+# Set by use_control_groups().
+_groups: ControlGroups | None = None
+
+
+def use_control_groups(total_memory_mb: int, required: bool = False) -> str | None:
+    """Limit the memory and processes of each run, and of all runs together.
+
+    Returns None if that works, and otherwise the reason why it does not. The limits
+    of isolation.py then still hold for each run, but nothing limits the total. With
+    required=True, that is an error instead.
+    """
+    global _groups
+    require_isolation()
+    try:
+        # The program is the only process of its run. The rest is a margin for runs that are ending.
+        _groups = ControlGroups(total_memory_mb, total_processes=1000)
+    except ControlGroupsUnavailable as e:
+        _groups = None
+        if required:
+            raise SandboxUnavailable(f"Control groups are required, but cannot be used. {e}") from e
+        return str(e)
+    try:
+        _require_memory_limit()
+    except BaseException:
+        _groups = None
+        raise
+    return None
+
+
+def _require_memory_limit() -> None:
+    """Check from the inside that the control group stops a program that uses too much memory."""
+    python, mounts = _python_mounts()
+    outcome = _run(
+        list(mounts),
+        [python, "-I", "-S", "-B", "-c", "x = b'x' * 100_000_000; print('used it')"],
+        b"",
+        ResourceLimits(max_memory_mb=50),
+        address_space_mb=400,
+    )
+    if outcome.stopped_by != "memory":
+        raise SandboxUnavailable(
+            f"The control group did not stop a program at its memory limit: {outcome.stdout}{outcome.stderr}"
+        )

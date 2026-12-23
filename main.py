@@ -330,6 +330,10 @@ class SandboxCLI:
         print(f"    Memory:    {limits.get('max_memory_mb', '?')} MB")
         print(f"    Output:    {limits.get('max_output_bytes', '?')} bytes")
         print(f"    Elapsed:   {limits.get('max_wall_time_seconds', '?')}s")
+        if self.engine.no_control_groups:
+            print(f"    All runs together: not limited. {plain(self.engine.no_control_groups)}")
+        else:
+            print(f"    All runs together: {summary['load_limits']['total_memory_mb']} MB")
         print()
 
     def _cmd_clear(self):
