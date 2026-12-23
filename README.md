@@ -4,42 +4,13 @@ Runs Python snippets and simple commands that you do not trust, inside an isolat
 
 **Beta.** No independent person has reviewed the security. [docs/READINESS.md](docs/READINESS.md) says what is tested and what is open, and [docs/COMPARISON.md](docs/COMPARISON.md) when another tool is the better choice.
 
-[![CI](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/actions/workflows/ci.yml/badge.svg)](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/actions/workflows/ci.yml)
+[![CI](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/actions/workflows/ci.yml?query=branch%3Amaster)
+[![Release](https://img.shields.io/github/v/release/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox?include_prereleases)](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/releases)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
-## How it protects the host
+![The dashboard refuses a program that wants to list the files, and says why](docs/dashboard.png)
 
-```
-input -> parser -> analyzer -> policy -> path rules -> isolated run -> audit log
-         '-------- reject early, explain why --------'  '- the boundary -'
-```
-
-**The boundary is the isolated run** ([isolation.py](controlled_sandbox/isolation.py)). Every run gets its own sandbox, made with [bubblewrap](https://github.com/containers/bubblewrap):
-
-| Resource | Inside the sandbox |
-|---|---|
-| Files | A new root with only the program and its libraries, all read-only. `/work` and `/tmp` are empty and live in memory. Nothing can be created in them unless you allow files |
-| Network | None. Sockets cannot be created |
-| Processes | Sees only itself. Cannot start a process or thread |
-| Privileges | An unprivileged user without capabilities, also when root starts the sandbox |
-| System calls | A seccomp filter allows only the calls that such a program needs (137 on x86_64, 114 on ARM64), and refuses all others, also those of later kernels |
-| Limits | 5 s of CPU, 10 s in total, 128 MB of address space, 10 KB of output. If you allow files: 8 MB in each of the two folders and 1000 files in total |
-| Memory of the kernel, processes, and all runs together | With [control groups](#limits-for-all-runs-together): 128 MB and one process for each run, 512 MB for all runs |
-
-If any part cannot be set up, nothing runs. The sandbox tests itself from the inside before the first run.
-
-The checks before the run catch mistakes and give clear messages. **They are not a security boundary**, and it is easy to get past them. [docs/ESCAPE_MATRIX.md](docs/ESCAPE_MATRIX.md) shows examples, and the result of 35 attacks on the isolation alone. They work on your text in a process of their own, which the kernel ends after 2 seconds of processor time, so that no input can stop the server.
-
-## What it does not protect against
-
-- **Bugs in the Linux kernel.** The sandbox shares the host's kernel. For code from strangers on the internet, use [gVisor](#gvisor) or a virtual machine.
-- **Side channels**, such as measuring the processor's caches. Two programs that work together can also use them to exchange data.
-- **Heavy use without control groups.** The dashboard limits how many runs happen at a time, but the memory that the kernel uses for them, such as pipes and page tables, is then not counted.
-- **Other users of the same machine.** With `--no-token`, everyone who can log in to it can use the dashboard.
-- **Facts about the host.** A program can see the kernel version, the processor, the size and use of the memory, the load, the uptime, and the path and disk of the files that make up its root.
-- **A busy port.** Whoever can reach the port can hold all 200 connections without a token, and others then wait. A reverse proxy can limit that.
-- It has had no independent security review.
-
-The [threat model](docs/THREAT_MODEL.md) has the architecture, the attackers, and the test for each promise.
+*Version 2.0.0. The program was refused by the checks before the run. They only explain, the isolation behind them protects.*
 
 ## Install
 
@@ -136,6 +107,57 @@ The allowed modules, commands and limits are in [policy_config.json](controlled_
 
 Each run is written down before it starts, with all of its input, and again with its result. If the first entry cannot be written, nothing runs. A start without a result means that the sandbox was stopped in between. The log is in `~/.local/state/controlled-sandbox`, or in `/var/lib/controlled-sandbox` for the service, and only its owner can read it. It is cut into two files of about 50 MB, and older entries are dropped. A user who sends very many runs can push older entries out.
 
+## How it protects the host
+
+```mermaid
+flowchart LR
+    input([Input]) --> checks["Checks: parser, analyzer, policy, path rules"]
+    checks -->|refused| why([The reason])
+    checks -->|accepted| start[(Audit log)]
+    start --> run["Isolated run: bubblewrap or gVisor"]
+    run --> result([Output, time, memory])
+    run --> log[(Audit log)]
+```
+
+**The boundary is the isolated run** ([isolation.py](controlled_sandbox/isolation.py)). Every run gets its own sandbox, made with [bubblewrap](https://github.com/containers/bubblewrap):
+
+| Resource | Inside the sandbox |
+|---|---|
+| Files | A new root with only the program and its libraries, all read-only. `/work` and `/tmp` are empty and live in memory. Nothing can be created in them unless you allow files |
+| Network | None. Sockets cannot be created |
+| Processes | Sees only itself. Cannot start a process or thread |
+| Privileges | An unprivileged user without capabilities, also when root starts the sandbox |
+| System calls | A seccomp filter allows only the calls that such a program needs (137 on x86_64, 114 on ARM64), and refuses all others, also those of later kernels |
+| Limits | 5 s of CPU, 10 s in total, 128 MB of address space, 10 KB of output. If you allow files: 8 MB in each of the two folders and 1000 files in total |
+| Memory of the kernel, processes, and all runs together | With [control groups](#limits-for-all-runs-together): 128 MB and one process for each run, 512 MB for all runs |
+
+If any part cannot be set up, nothing runs. The sandbox tests itself from the inside before the first run.
+
+The checks before the run catch mistakes and give clear messages. **They are not a security boundary**, and it is easy to get past them. [docs/ESCAPE_MATRIX.md](docs/ESCAPE_MATRIX.md) shows examples, and the result of 35 attacks on the isolation alone. They work on your text in a process of their own, which the kernel ends after 2 seconds of processor time, so that no input can stop the server.
+
+## Evidence
+
+| Claim | Where it is tested |
+|---|---|
+| 35 attacks fail against the isolation alone, without the checks | [Results](docs/ESCAPE_MATRIX.md), [attacks](benchmarks/attacks.py) |
+| The same attacks in Docker: 9 of 33 work in a hardened container, 18 in a default one. "Work" does not mean that a program reached the host | [Comparison](docs/COMPARISON.md) |
+| If a part of the sandbox is missing, nothing runs | [test_isolation.py](tests/test_isolation.py) |
+| Installation and examples work as written | [readme.sh](tests/readme.sh), in CI |
+
+The [threat model](docs/THREAT_MODEL.md#promises-and-their-tests) names the test for each promise, and [READINESS.md](docs/READINESS.md#not-tested) what was not tested.
+
+## What it does not protect against
+
+- **Bugs in the Linux kernel.** The sandbox shares the host's kernel. For code from strangers on the internet, use [gVisor](#gvisor) or a virtual machine.
+- **Side channels**, such as measuring the processor's caches. Two programs that work together can also use them to exchange data.
+- **Heavy use without control groups.** The dashboard limits how many runs happen at a time, but the memory that the kernel uses for them, such as pipes and page tables, is then not counted.
+- **Other users of the same machine.** With `--no-token`, everyone who can log in to it can use the dashboard.
+- **Facts about the host.** A program can see the kernel version, the processor, the size and use of the memory, the load, the uptime, and the path and disk of the files that make up its root.
+- **A busy port.** Whoever can reach the port can hold all 200 connections without a token, and others then wait. A reverse proxy can limit that.
+- It has had no independent security review.
+
+The [threat model](docs/THREAT_MODEL.md) has the architecture, the attackers, and the test for each promise.
+
 ## Speed
 
 Measured with `python -m benchmarks.load` on a virtual machine with 4 processors (Intel Xeon, 2.1 GHz), 16 GB, Linux 6.18 and Python 3.13. Each client sends a short program over HTTP and waits for the answer. Four runs happen at a time.
@@ -162,6 +184,10 @@ python -m benchmarks.compare_docker   # the same attacks in Docker containers
 
 Attacks run inside the sandbox without the earlier checks. Where it is safe, the same attack also runs outside as a control, to show that it would work without the sandbox.
 
+## Documents
+
+[Operations](docs/OPERATIONS.md) · [Threat model](docs/THREAT_MODEL.md) · [Attacks](docs/ESCAPE_MATRIX.md) · [Readiness](docs/READINESS.md) · [Comparison](docs/COMPARISON.md) · [Decisions](docs/DECISIONS.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md)
+
 ## License
 
-[Apache-2.0](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) for changes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
+[Apache-2.0](LICENSE)
