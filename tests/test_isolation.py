@@ -272,7 +272,7 @@ def test_harmless_commands_work(command):
 @pytest.fixture
 def forget_checks():
     def clear():
-        for name in ("require_isolation", "_require_file_count", "_tools", "_python_mounts"):
+        for name in ("require_isolation", "_require_file_count", "_tools", "_python_files"):
             getattr(isolation, name).cache_clear()
 
     clear()

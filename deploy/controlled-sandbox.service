@@ -23,7 +23,7 @@ Delegate=memory pids
 DelegateSubgroup=supervisor
 MemoryMax=1G
 MemorySwapMax=0
-TasksMax=256
+TasksMax=2100
 
 # Whoever breaks out of a run is still a user without rights, who sees little of the system.
 # Some options are missing on purpose, because bubblewrap could then not create its own

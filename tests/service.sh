@@ -46,6 +46,23 @@ for _ in $(seq 60); do curl -sf $URL/health >/dev/null && break; sleep 0.5; done
 expect "$(run '1 + 1')" '"output":"2"'
 sudo grep -c '"event_type": "START"' /var/lib/controlled-sandbox/audit_log.jsonl
 
+if command -v runsc >/dev/null; then
+    say "it can use gVisor"
+    sudo mkdir -p /etc/systemd/system/controlled-sandbox.service.d
+    printf '[Service]\nExecStart=\nExecStart=%s\n' "/opt/controlled-sandbox/bin/controlled-sandbox --gvisor \
+        --require-control-groups --policy /etc/controlled-sandbox/policy.json \
+        serve --users /etc/controlled-sandbox/users.json" |
+        sudo tee /etc/systemd/system/controlled-sandbox.service.d/gvisor.conf >/dev/null
+    sudo systemctl daemon-reload
+    sudo systemctl restart controlled-sandbox || fail "it does not start with gVisor"
+    expect "$(run '5 * 5')" '"output":"25"'
+    # This reaches the os module past the checks, to ask which kernel it is.
+    expect "$(run 'import random; print(random._os.uname().release)')" gvisor
+    sudo rm -r /etc/systemd/system/controlled-sandbox.service.d
+    sudo systemctl daemon-reload
+    sudo systemctl restart controlled-sandbox
+fi
+
 say "an upgrade keeps users, policy and log"
 sudo sed -i 's/"max_cpu_time_seconds": 5/"max_cpu_time_seconds": 4/' /etc/controlled-sandbox/policy.json
 before=$(entries)
