@@ -17,3 +17,8 @@
 | One process for each run, also in the control group | The system call filter already refuses new processes. This holds even if the filter has a hole |
 | A user has at most two of the four places | A single user can then never keep all others waiting. The price is that two places may stay empty |
 | Tokens are kept as plain SHA-256 | They are 256 random bits, so a slow hash for passwords would add nothing |
+| waitress as the application server, one process with threads | The queue, the numbers and the control groups belong to one process. waitress reads a request completely before it uses a thread, and notices when a waiting client leaves. gunicorn would add a second process that does nothing here |
+| `serve` makes a token if none is given | Every user of the machine can reach a local port. Before, all of them could run code |
+| Each run is logged before it starts | Otherwise a run that brings down the sandbox would leave no trace |
+| The service does not use `PrivateUsers`, `ProtectControlGroups`, `ProtectKernelTunables`, `ProtectProc` or `RestrictNamespaces` | bubblewrap needs what they take away, and it protects more than they do |
+| The log does not use the author's Tamper-Evident log yet | That library has no release, and a dependency on a commit cannot be locked with a hash of its file |

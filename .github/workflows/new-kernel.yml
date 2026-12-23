@@ -6,7 +6,7 @@ on:
     - cron: "17 5 * * 1"
   workflow_dispatch:
   pull_request:
-    paths: [seccomp_filter.py, .github/workflows/new-kernel.yml]
+    paths: [controlled_sandbox/seccomp_filter.py, .github/workflows/new-kernel.yml]
 
 permissions:
   contents: read
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install -r requirements-dev.txt
+      - run: pip install --require-hashes -r requirements-dev.txt
       - name: Get the tables of the newest Linux
         run: |
           mkdir tables

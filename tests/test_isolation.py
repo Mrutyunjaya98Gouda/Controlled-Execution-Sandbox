@@ -10,12 +10,11 @@ from pathlib import Path
 
 import pytest
 
-import isolation
-import seccomp_filter
-from attacks import ATTACKS, DISGUISED
-from isolation import SandboxUnavailable, run_command, run_python, run_unrestricted_python
-from resource_monitor import ResourceLimits
-from sandbox_engine import SandboxEngine
+from benchmarks.attacks import ATTACKS, DISGUISED
+from controlled_sandbox import isolation, seccomp_filter
+from controlled_sandbox.isolation import SandboxUnavailable, run_command, run_python, run_unrestricted_python
+from controlled_sandbox.resource_monitor import ResourceLimits
+from controlled_sandbox.sandbox_engine import SandboxEngine
 
 POLICY = json.loads((Path(isolation.HERE) / "policy_config.json").read_text())["python"]
 # Generous, so that an attack cannot fail merely because ctypes did not fit.

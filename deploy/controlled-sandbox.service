@@ -1,0 +1,53 @@
+[Unit]
+Description=Controlled Execution Sandbox
+Documentation=https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox
+After=network.target
+
+[Service]
+Type=notify
+ExecStart=/opt/controlled-sandbox/bin/controlled-sandbox --require-control-groups \
+    --policy /etc/controlled-sandbox/policy.json \
+    serve --users /etc/controlled-sandbox/users.json --host 127.0.0.1 --port 5000
+Restart=on-failure
+RestartSec=2
+User=controlled-sandbox
+Group=controlled-sandbox
+
+# The log. The service finds the folder in $STATE_DIRECTORY.
+StateDirectory=controlled-sandbox
+StateDirectoryMode=0700
+UMask=0077
+
+# The service may limit its runs in control groups below its own.
+Delegate=memory pids
+DelegateSubgroup=supervisor
+MemoryMax=1G
+MemorySwapMax=0
+TasksMax=256
+
+# Whoever breaks out of a run is still a user without rights, who sees little of the system.
+# Some options are missing on purpose, because bubblewrap could then not create its own
+# namespaces and mounts: PrivateUsers, ProtectControlGroups, ProtectKernelTunables, ProtectProc
+# and RestrictNamespaces.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+KeyringMode=private
+
+# Only programs on this machine, such as a reverse proxy, can connect.
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

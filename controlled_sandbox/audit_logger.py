@@ -9,6 +9,7 @@ Every execution attempt, policy decision, and resource
 usage event is logged with timestamps and session context.
 """
 
+import errno
 import json
 import os
 import sys
@@ -18,6 +19,18 @@ from collections import Counter, deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
+
+
+class LogUnavailable(RuntimeError):
+    """The log cannot be written, so nothing may be executed."""
+
+
+def default_folder() -> str:
+    """systemd names a folder for the service. Everybody else has one in the home folder."""
+    if folder := os.environ.get("STATE_DIRECTORY"):
+        return folder
+    state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(state, "controlled-sandbox")
 
 
 def _open_private(path: str, flags: int) -> int:
@@ -30,7 +43,7 @@ class AuditEntry:
     """A single audit log entry."""
     timestamp: str
     session_id: str
-    event_type: str  # EXECUTION or BLOCK
+    event_type: str  # START, EXECUTION or BLOCK
     input_text: str
     input_type: str
     verdict: str  # ALLOWED or BLOCKED
@@ -41,6 +54,7 @@ class AuditEntry:
     violations: list[str] = field(default_factory=list)
     duration_ms: float = 0.0
     user: str = "local"
+    run_id: str = ""
 
     def to_dict(self) -> dict:
         return {k: v for k, v in asdict(self).items() if v is not None}
@@ -59,9 +73,11 @@ class AuditLogger:
 
     def __init__(self, log_dir: Optional[str] = None, max_entries: int = 10_000,
                  max_bytes: int = 10 * 1024 * 1024):
-        if log_dir is None:
-            log_dir = os.path.join(os.path.dirname(__file__), "logs")
-        os.makedirs(log_dir, mode=0o700, exist_ok=True)
+        log_dir = log_dir or default_folder()
+        try:
+            os.makedirs(log_dir, mode=0o700, exist_ok=True)
+        except OSError as e:
+            raise LogUnavailable(str(e)) from e
 
         self.log_dir = log_dir
         self.log_file = os.path.join(log_dir, "audit_log.jsonl")
@@ -111,8 +127,36 @@ class AuditLogger:
             self._session_entries.append(entry)
             self._verdicts[entry.user, entry.verdict] += 1
 
-        # Write to JSONL file
-        self._write_entry(entry)
+        try:
+            self._write(entry.to_dict())
+        except LogUnavailable as e:
+            # The run is over, and log_start() has recorded it. The next one is refused.
+            print(f"The result of run {entry.run_id} could not be logged: {e}", file=sys.stderr)
+
+    def log_start(self, run_id: str, user: str, input_text: str) -> None:
+        """Record a run before it begins, so that there is no run without an entry.
+
+        A start without a result means that the sandbox was stopped in between.
+        """
+        self._write({
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "session_id": self.session_id,
+            "event_type": "START",
+            "run_id": run_id,
+            "user": user,
+            "input_text": input_text[:500],
+        })
+
+    def check(self) -> None:
+        """Raise LogUnavailable if the log cannot be opened for writing, or the disk is full."""
+        try:
+            with open(self.log_file, "a", encoding="utf-8", opener=_open_private):
+                pass
+            space = os.statvfs(self.log_dir)
+        except OSError as e:
+            raise LogUnavailable(str(e)) from e
+        if space.f_bavail * space.f_frsize < 1024 * 1024:
+            raise LogUnavailable(f"less than 1 MB is free in {self.log_dir}")
 
     def log_execution(
         self,
@@ -126,6 +170,7 @@ class AuditLogger:
         details: Optional[dict] = None,
         duration_ms: float = 0.0,
         user: str = "local",
+        run_id: str = "",
     ) -> AuditEntry:
         """Convenience method to log an execution event."""
         entry = AuditEntry(
@@ -142,22 +187,30 @@ class AuditLogger:
             violations=violations or [],
             duration_ms=duration_ms,
             user=user,
+            run_id=run_id,
         )
         self.log(entry)
         return entry
 
-    def _write_entry(self, entry: AuditEntry):
-        """Write an entry to the JSONL log file."""
-        line = json.dumps(entry.to_dict(), default=str) + "\n"
+    def _write(self, entry: dict) -> None:
+        """Append a line. After an error, the file has the whole line or none of it."""
+        line = (json.dumps(entry, default=str) + "\n").encode()
         try:
             with self._lock:
                 if os.path.exists(self.log_file) and os.path.getsize(self.log_file) > self.max_bytes:
                     os.replace(self.log_file, self.log_file + ".1")
-                with open(self.log_file, "a", encoding="utf-8", opener=_open_private) as f:
+                with open(self.log_file, "ab", buffering=0, opener=_open_private) as f:
                     os.fchmod(f.fileno(), 0o600)  # an older version let every user read it
-                    f.write(line)
+                    before = os.fstat(f.fileno()).st_size
+                    try:
+                        written = f.write(line)
+                        if written != len(line):
+                            raise OSError(errno.ENOSPC, "the disk is full")
+                    except OSError:
+                        f.truncate(before)
+                        raise
         except OSError as e:
-            print(f"[AUDIT] Failed to write log: {e}", file=sys.stderr)
+            raise LogUnavailable(str(e)) from e
 
     def get_session_logs(self, limit: int = 100, user: Optional[str] = None) -> list[dict]:
         """Get recent log entries from this session, of one user or of everybody with None."""

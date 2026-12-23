@@ -14,13 +14,11 @@ from pathlib import Path
 
 import pytest
 
-import control_groups
-import isolation
-import seccomp_filter
-from control_groups import ControlGroups, ControlGroupsUnavailable
-from isolation import SandboxUnavailable, run_unrestricted_python
-from resource_monitor import ResourceLimits
-from sandbox_engine import SandboxEngine
+from controlled_sandbox import control_groups, isolation, seccomp_filter
+from controlled_sandbox.control_groups import ControlGroups, ControlGroupsUnavailable
+from controlled_sandbox.isolation import SandboxUnavailable, run_unrestricted_python
+from controlled_sandbox.resource_monitor import ResourceLimits
+from controlled_sandbox.sandbox_engine import SandboxEngine
 
 TOTAL_MB = 512
 # Uses memory that the limit on the address space does not count: 28 full pipes, and files in memory.
@@ -146,11 +144,11 @@ def test_a_group_that_does_not_limit_is_noticed(groups, monkeypatch):
 def supervisor(code):
     """Another process that runs a program, for a test to kill."""
     start = (
-        "import isolation, os, time\nfrom resource_monitor import ResourceLimits\n"
+        "import os, time\nfrom controlled_sandbox import isolation\nfrom controlled_sandbox.resource_monitor import ResourceLimits\n"
         "isolation.use_control_groups(512)\n" + code + "\nprint('ready', flush=True)\n"
         "isolation.run_unrestricted_python('import time; time.sleep(60)', ResourceLimits(max_wall_time=60))"
     )
-    process = subprocess.Popen([sys.executable, "-c", start], stdout=subprocess.PIPE, cwd=isolation.HERE)
+    process = subprocess.Popen([sys.executable, "-c", start], stdout=subprocess.PIPE, cwd=isolation.HERE.parent)
     assert process.stdout.readline() == b"ready\n"
     return process
 

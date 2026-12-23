@@ -18,11 +18,10 @@ from pathlib import Path
 
 import pytest
 
-import isolation
-import seccomp_filter
-from isolation import run_command, run_unrestricted_python
-from resource_monitor import ResourceLimits
-from seccomp_filter import ALLOWED, REFUSED
+from controlled_sandbox import isolation, seccomp_filter
+from controlled_sandbox.isolation import run_command, run_unrestricted_python
+from controlled_sandbox.resource_monitor import ResourceLimits
+from controlled_sandbox.seccomp_filter import ALLOWED, REFUSED
 
 ROOMY = ResourceLimits(max_memory_mb=400)
 ALLOW, KILL, EPERM, ENOSYS = 0x7FFF0000, 0x80000000, 0x00050001, 0x00050026

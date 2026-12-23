@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-import main
-from audit_logger import AuditLogger
-from sandbox_engine import SandboxEngine
-from security_policy import PolicyError, SecurityPolicy
+from controlled_sandbox import shell
+from controlled_sandbox.audit_logger import AuditLogger
+from controlled_sandbox.sandbox_engine import SandboxEngine
+from controlled_sandbox.security_policy import PolicyError, SecurityPolicy
 
 POLICY = Path(SecurityPolicy.DEFAULT_CONFIG_PATH)
 
@@ -100,7 +100,7 @@ def test_parallel_entries_stay_whole(tmp_path):
     "code", ["print(chr(27) + ']52;c;aGk=' + chr(7))", "raise ValueError(chr(27) + '[2J')", "print(chr(0x202e))"]
 )
 def test_a_program_cannot_control_the_terminal(code, capsys):
-    cli = main.SandboxCLI()
+    cli = shell.SandboxCLI()
     capsys.readouterr()
     cli._execute_and_display(code)
     shown = capsys.readouterr().out

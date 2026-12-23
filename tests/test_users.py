@@ -3,10 +3,10 @@ import os
 
 import pytest
 
-import dashboard
-from sandbox_engine import SandboxEngine
-from scheduler import LoadLimits
-from users import Users, UsersError, add_user, remove_user
+from controlled_sandbox import dashboard
+from controlled_sandbox.sandbox_engine import SandboxEngine
+from controlled_sandbox.scheduler import LoadLimits
+from controlled_sandbox.users import Users, UsersError, add_user, remove_user
 
 
 @pytest.fixture
@@ -30,9 +30,9 @@ def client(file, tokens):
     return call
 
 
-def test_only_hashes_are_kept_and_only_the_owner_can_read_them(file, tokens):
+def test_only_hashes_are_kept_and_others_cannot_read_them(file, tokens):
     assert not any(token in file.read_text() for token in tokens.values())
-    assert file.stat().st_mode & 0o077 == 0
+    assert file.stat().st_mode & 0o027 == 0  # the group may read it if root made it
     assert len(set(tokens.values())) == 3 and all(len(t) == 64 for t in tokens.values())
 
 
@@ -125,20 +125,3 @@ def test_a_failed_change_keeps_the_old_file(file, tokens, monkeypatch):
 def test_names_are_simple(name, file):
     with pytest.raises(UsersError):
         add_user(file, name)
-
-
-def test_the_command_line(file, monkeypatch, capsys):
-    def call(*arguments):
-        monkeypatch.setattr("sys.argv", ["dashboard.py", *arguments])
-        return dashboard.main()
-
-    assert call("--users", str(file), "--add-user", "alice") == 0
-    token = capsys.readouterr().out.strip()
-    assert Users.load(file).find(token).name == "alice"
-    assert call("--users", str(file), "--remove-user", "bob") == 2
-    assert call("--users", str(file), "--remove-user", "alice") == 0
-    assert call("--users", str(file)) == 2  # no users left
-    monkeypatch.setenv("SANDBOX_DASHBOARD_TOKEN", "t" * 32)
-    assert call("--users", str(file)) == 2  # both
-    with pytest.raises(SystemExit):
-        call("--add-user", "alice")

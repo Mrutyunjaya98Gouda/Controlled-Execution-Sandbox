@@ -18,8 +18,7 @@ import os
 import re
 import sys
 
-from sandbox_engine import ExecutionResult, SandboxEngine
-from security_policy import PolicyError
+from controlled_sandbox.sandbox_engine import ExecutionResult, SandboxEngine
 
 
 # ─── ANSI Color Codes ────────────────────────────────────────
@@ -127,8 +126,8 @@ HELP_TEXT = f"""
 class SandboxCLI:
     """Interactive command-line interface for the sandbox."""
 
-    def __init__(self):
-        self.engine = SandboxEngine()
+    def __init__(self, engine: SandboxEngine | None = None):
+        self.engine = engine or SandboxEngine()
         self.running = True
         self.command_count = 0
 
@@ -354,18 +353,3 @@ class SandboxCLI:
         print(f"  {Colors.DIM}Total blocked: {stats.get('total_blocked', 0)}{Colors.RESET}")
         print(f"\n  {Colors.CYAN}Goodbye! 👋{Colors.RESET}\n")
         self.running = False
-
-
-def main():
-    """Entry point for the CLI."""
-    try:
-        cli = SandboxCLI()
-    except PolicyError as e:
-        print(e, file=sys.stderr)
-        return 1
-    cli.run()
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

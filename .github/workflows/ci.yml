@@ -27,16 +27,9 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - name: Allow user namespaces for bubblewrap, as in the README
         run: |
-          sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
-          abi <abi/4.0>,
-          include <tunables/global>
-          profile bwrap /usr/bin/bwrap flags=(unconfined) {
-            userns,
-            include if exists <local/bwrap>
-          }
-          PROFILE
+          sudo cp deploy/bwrap.apparmor /etc/apparmor.d/bwrap
           sudo systemctl reload apparmor
-      - run: pip install -r requirements-dev.txt
+      - run: pip install --require-hashes -r requirements-dev.txt
       - run: ruff check .
       - name: Tests as an ordinary user, in a delegated control group
         run: |
@@ -53,3 +46,16 @@ jobs:
           sudo systemd-run --scope -q -p Delegate=yes env REQUIRE_CONTROL_GROUPS=1 \
             "$(which python)" -m pytest -q -p no:cacheprovider
       - run: python -m benchmarks.escape_matrix >> "$GITHUB_STEP_SUMMARY"
+
+  service:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap python3-venv
+      - name: Install, attack, upgrade, roll back and remove the service
+        run: THROW_AWAY_MACHINE=yes tests/service.sh

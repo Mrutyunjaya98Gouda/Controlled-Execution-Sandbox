@@ -9,17 +9,19 @@ Pipeline: Input → Parse → Analyze → Policy → Execute → Log
 
 import shlex
 import time
+import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Optional
 
-import isolation
-from audit_logger import AuditLogger
-from filesystem_guard import FilesystemGuard
-from input_parser import InputParser, InputType, ParsedInput
-from isolation import SandboxUnavailable
-from resource_monitor import ResourceMonitor
-from security_policy import SecurityPolicy
-from static_analyzer import StaticAnalyzer
+from controlled_sandbox import isolation
+from controlled_sandbox.audit_logger import AuditLogger, LogUnavailable
+from controlled_sandbox.filesystem_guard import FilesystemGuard
+from controlled_sandbox.input_parser import InputParser, InputType, ParsedInput
+from controlled_sandbox.isolation import SandboxUnavailable
+from controlled_sandbox.resource_monitor import ResourceMonitor
+from controlled_sandbox.security_policy import SecurityPolicy
+from controlled_sandbox.static_analyzer import StaticAnalyzer
 
 
 @dataclass
@@ -56,12 +58,13 @@ class SandboxEngine:
     execution always happens inside the sandbox of isolation.py.
     """
 
-    def __init__(self, config_path: Optional[str] = None, require_control_groups: bool = False):
+    def __init__(self, config_path: Optional[str] = None, require_control_groups: bool = False,
+                 log_dir: Optional[str] = None):
         self.parser = InputParser()
         self.analyzer = StaticAnalyzer()
         self.policy = SecurityPolicy(config_path)
         self.fs_guard = FilesystemGuard()
-        self.audit = AuditLogger()
+        self.audit = AuditLogger(log_dir)
 
         self.resource_limits = self.policy.limits
         self.monitor = ResourceMonitor(self.resource_limits)
@@ -89,6 +92,15 @@ class SandboxEngine:
             "audit": self.audit.stats,
         }
 
+    def check(self) -> Optional[str]:
+        """Run a small program, and look whether the log can be written. Returns the problem, if any."""
+        try:
+            self.audit.check()
+            outcome = isolation.run_unrestricted_python("print('ok')", self.resource_limits)
+        except (LogUnavailable, SandboxUnavailable) as e:
+            return str(e)
+        return None if outcome.stdout == "ok\n" else f"A test run failed: {outcome.stderr or outcome.stopped_by}"
+
     def execute(self, user_input: str, user: str = "local") -> ExecutionResult:
         """
         Process user input through the full security pipeline.
@@ -101,8 +113,13 @@ class SandboxEngine:
             ExecutionResult with complete details.
         """
         start_time = time.monotonic()
+        run_id = uuid.uuid4().hex
+
+        def begin():
+            self.audit.log_start(run_id, user, user_input)
+
         try:
-            result = self._execute(user_input, start_time)
+            result = self._execute(user_input, start_time, begin)
         except (RecursionError, MemoryError):
             # The checks run in this process, and Python's parser has a depth limit.
             result = ExecutionResult(
@@ -113,10 +130,10 @@ class SandboxEngine:
                 violations=["TOO_DEEPLY_NESTED"],
                 execution_time_ms=self._elapsed_ms(start_time),
             )
-        self._log_result(user_input, user, result)
+        self._log_result(run_id, user_input, user, result)
         return result
 
-    def _execute(self, user_input: str, start_time: float) -> ExecutionResult:
+    def _execute(self, user_input: str, start_time: float, begin: Callable[[], None]) -> ExecutionResult:
         # ─── Layer 1: Parse & Classify ───────────────────────
         parsed = self.parser.parse(user_input)
 
@@ -133,9 +150,9 @@ class SandboxEngine:
 
         # ─── Route by input type ──────────────────────────────
         if parsed.is_python:
-            return self._execute_python(parsed, start_time)
+            return self._execute_python(parsed, start_time, begin)
         elif parsed.is_shell:
-            return self._execute_shell(parsed, start_time)
+            return self._execute_shell(parsed, start_time, begin)
         else:
             result = ExecutionResult(
                 success=False,
@@ -148,7 +165,7 @@ class SandboxEngine:
             return result
 
     def _execute_python(
-        self, parsed: ParsedInput, start_time: float
+        self, parsed: ParsedInput, start_time: float, begin: Callable[[], None]
     ) -> ExecutionResult:
         """Execute Python code through the security pipeline."""
         violations = []
@@ -195,7 +212,7 @@ class SandboxEngine:
                 return result
 
         # ─── Layer 5: Sandboxed Execution ────────────────────
-        exec_result = self._run_python_sandboxed(parsed.cleaned_input, mode)
+        exec_result = self._run_python_sandboxed(parsed.cleaned_input, mode, begin)
 
         result = ExecutionResult(
             success=exec_result["success"],
@@ -212,7 +229,7 @@ class SandboxEngine:
         return result
 
     def _execute_shell(
-        self, parsed: ParsedInput, start_time: float
+        self, parsed: ParsedInput, start_time: float, begin: Callable[[], None]
     ) -> ExecutionResult:
         """Execute a shell command through the security pipeline."""
         violations = []
@@ -251,7 +268,7 @@ class SandboxEngine:
                 return result
 
         # ─── Layer 5: Sandboxed Execution ────────────────────
-        exec_result = self._run_shell_sandboxed(shlex.split(command))
+        exec_result = self._run_shell_sandboxed(shlex.split(command), begin)
 
         result = ExecutionResult(
             success=exec_result["success"],
@@ -266,7 +283,7 @@ class SandboxEngine:
         )
         return result
 
-    def _run_python_sandboxed(self, code: str, mode: str) -> dict:
+    def _run_python_sandboxed(self, code: str, mode: str, begin: Callable[[], None]) -> dict:
         """Run Python code in the isolated environment of isolation.py."""
         rules = self.policy.config["python"]
         return self._run_isolated(
@@ -276,16 +293,24 @@ class SandboxEngine:
                 self.resource_limits,
                 rules["allowed_modules"],
                 rules["allowed_builtins"],
-            )
+            ),
+            begin,
         )
 
-    def _run_shell_sandboxed(self, argv: list[str]) -> dict:
+    def _run_shell_sandboxed(self, argv: list[str], begin: Callable[[], None]) -> dict:
         """Run one command in the isolated environment of isolation.py."""
-        return self._run_isolated(lambda: isolation.run_command(argv, self.resource_limits))
+        return self._run_isolated(lambda: isolation.run_command(argv, self.resource_limits), begin)
 
-    def _run_isolated(self, run) -> dict:
+    def _run_isolated(self, run: Callable[[], isolation.SandboxOutcome], begin: Callable[[], None]) -> dict:
         try:
+            begin()
             outcome = run()
+        except LogUnavailable as e:
+            return {
+                "success": False,
+                "error": f"Nothing was executed, because it could not be logged: {e}",
+                "violations": ["LOG_UNAVAILABLE"],
+            }
         except FileNotFoundError as e:
             return {"success": False, "error": f"Command not found: {e}"}
         except SandboxUnavailable as e:
@@ -315,9 +340,10 @@ class SandboxEngine:
         lines = [line for line in error.strip().splitlines() if line.strip()]
         return lines[-1] if lines and lines[0].startswith("Traceback") else "\n".join(lines)
 
-    def _log_result(self, raw_input: str, user: str, result: ExecutionResult):
+    def _log_result(self, run_id: str, raw_input: str, user: str, result: ExecutionResult):
         """Log the execution result to the audit log."""
         self.audit.log_execution(
+            run_id=run_id,
             user=user,
             input_text=raw_input,
             input_type=result.input_type,

@@ -1,25 +1,23 @@
-"""Web dashboard and REST API.
+"""Web dashboard and REST API. server.py runs it.
 
-Whoever can reach the API can run code in the sandbox, so it listens on this
-machine only. Any other address needs tokens, which browsers ask for as a password:
-one for everybody in SANDBOX_DASHBOARD_TOKEN, or one for each user in the file that
---users names. Put it behind a reverse proxy with TLS.
+Whoever can reach the API can run code in the sandbox. Without tokens, only programs and
+pages on this machine may use it.
 """
 
-import argparse
-import os
-import sys
+import logging
+import threading
+import time
 from ipaddress import ip_address
 
 from flask import Flask, Response, g, jsonify, render_template, request
 
-from isolation import SandboxUnavailable, require_isolation
-from sandbox_engine import SandboxEngine
-from scheduler import ClientGone, Refused, Scheduler
-from security_policy import PolicyError
-from users import User, Users, UsersError, add_user, remove_user
+from controlled_sandbox.sandbox_engine import SandboxEngine
+from controlled_sandbox.scheduler import ClientGone, Refused, Scheduler
+from controlled_sandbox.users import User, Users
 
 RETRY_SECONDS = 5
+HEALTH_SECONDS = 10  # how long an answer of the health check is used again
+log = logging.getLogger("controlled_sandbox")
 # The page shows untrusted text. Only its own script file may run, and nothing is loaded from elsewhere.
 CONTENT_SECURITY_POLICY = (
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
@@ -36,16 +34,36 @@ def is_loopback(host: str) -> bool:
         return False
 
 
-def create_app(users: Users | None = None, require_control_groups: bool = False) -> Flask:
+class Health:
+    """Runs a small program now and then, because a sandbox can break while the server goes on."""
+
+    def __init__(self, engine: SandboxEngine):
+        self._engine = engine
+        self._lock = threading.Lock()
+        self._checked, self._problem = 0.0, None
+
+    def problem(self) -> str | None:
+        with self._lock:  # many questions at once lead to one run
+            if not self._checked or time.monotonic() - self._checked > HEALTH_SECONDS:
+                before, self._problem = self._problem, self._engine.check()
+                self._checked = time.monotonic()
+                if self._problem and self._problem != before:
+                    log.error("unhealthy", extra={"reason": self._problem})
+            return self._problem
+
+
+def create_app(users: Users | None = None, engine: SandboxEngine | None = None) -> Flask:
     """Without users, whoever reaches the app on this machine may use all of it."""
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
-    engine = SandboxEngine(require_control_groups=require_control_groups)
+    engine = engine or SandboxEngine()
     scheduler = Scheduler(engine.policy.load_limits)
-    app.extensions["sandbox"] = engine
+    health = Health(engine)
 
     @app.before_request
     def check_access():
+        if request.endpoint == "get_health":
+            return None  # for monitoring, which has no token. It tells nothing but "ok"
         if users is not None:
             given = request.authorization
             secret = (given.password if given and given.type == "basic" else None) or (
@@ -53,6 +71,8 @@ def create_app(users: Users | None = None, require_control_groups: bool = False)
             )
             g.user = users.find(secret) if secret else None
             if g.user is None:
+                if secret:
+                    log.warning("wrong token", extra={"client": request.remote_addr})
                 return Response("Token required.", 401, {"WWW-Authenticate": 'Basic realm="sandbox"'})
             return None
         # Without a token, only pages on this machine may use the API. This stops
@@ -94,9 +114,15 @@ def create_app(users: Users | None = None, require_control_groups: bool = False)
             with scheduler.place(g.user.name, is_gone):
                 return jsonify(engine.execute(user_input, g.user.name).to_dict())
         except Refused as e:
+            log.warning("refused", extra={"user": g.user.name, "reason": str(e)})
             return jsonify({"error": str(e)}), 429, {"Retry-After": str(RETRY_SECONDS)}
         except ClientGone:
             return Response(status=499)  # nobody reads it
+
+    @app.get("/health")
+    def get_health():
+        healthy = health.problem() is None
+        return jsonify({"status": "ok" if healthy else "failing"}), 200 if healthy else 503
 
     @app.get("/api/logs")
     def get_logs():
@@ -126,58 +152,3 @@ def create_app(users: Users | None = None, require_control_groups: bool = False)
         return jsonify(engine.audit.get_violations_summary(visible_user()))
 
     return app
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=5000)
-    parser.add_argument("--users", metavar="FILE", help="file with the users and the hashes of their tokens")
-    parser.add_argument("--add-user", metavar="NAME", help="add NAME to the file, print a new token and exit")
-    parser.add_argument("--admin", action="store_true", help="the added user sees the entries of everybody")
-    parser.add_argument("--remove-user", metavar="NAME", help="remove NAME from the file and exit")
-    parser.add_argument(
-        "--require-control-groups",
-        action="store_true",
-        help="do not start if the memory of all runs together cannot be limited",
-    )
-    args = parser.parse_args()
-    if (args.add_user or args.remove_user) and not args.users:
-        parser.error("--add-user and --remove-user need --users FILE")
-    try:
-        if args.remove_user:
-            remove_user(args.users, args.remove_user)
-            return 0
-        if args.add_user:
-            print(add_user(args.users, args.add_user, args.admin))
-            return 0
-        users = load_users(args.users, os.environ.get("SANDBOX_DASHBOARD_TOKEN", ""))
-        if users is None and not is_loopback(args.host):
-            print(f"To listen on {args.host}, set SANDBOX_DASHBOARD_TOKEN or use --users.", file=sys.stderr)
-            return 2
-        require_isolation()
-        app = create_app(users, args.require_control_groups)
-    except UsersError as e:
-        print(e, file=sys.stderr)
-        return 2
-    except (SandboxUnavailable, PolicyError) as e:
-        print(e, file=sys.stderr)
-        return 1
-    reason = app.extensions["sandbox"].no_control_groups
-    if reason:
-        print(f"The memory of all runs together is not limited. {reason}", file=sys.stderr)
-    print(f"Dashboard: http://{args.host}:{args.port}")
-    app.run(host=args.host, port=args.port, threaded=True)
-    return 0
-
-
-def load_users(file: str | None, token: str) -> Users | None:
-    if file and token:
-        raise UsersError("Use either --users or SANDBOX_DASHBOARD_TOKEN, not both")
-    if file:
-        return Users.load(file)
-    return Users.with_one_token(token) if token else None
-
-
-if __name__ == "__main__":
-    sys.exit(main())

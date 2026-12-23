@@ -12,7 +12,7 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
-from static_analyzer import Severity
+from controlled_sandbox.static_analyzer import Severity
 
 
 @dataclass
