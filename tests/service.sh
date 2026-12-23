@@ -26,8 +26,8 @@ expect "$(run '6 * 7')" '"output":"42"'
 say "all runs together are limited by the kernel"
 expect "$(curl -sS -u "x:$TOKEN" $URL/api/stats)" '"no_control_groups":null'
 group=/sys/fs/cgroup/system.slice/controlled-sandbox.service
-[ "$(cat $group/runs/memory.max)" = $((512 * 1024 * 1024)) ] || fail "no limit for all runs"
-[ -z "$(find $group/runs -mindepth 1 -type d)" ] || fail "a group was left behind"
+[ "$(sudo cat $group/runs/memory.max)" = $((512 * 1024 * 1024)) ] || fail "no limit for all runs"
+[ -z "$(sudo find $group/runs -mindepth 1 -type d)" ] || fail "a group was left behind"
 
 say "the service has few rights"
 pid=$(systemctl show -p MainPID --value controlled-sandbox)
