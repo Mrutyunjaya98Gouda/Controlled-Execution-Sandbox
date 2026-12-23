@@ -1,6 +1,8 @@
+import contextlib
 import os
 import socket
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -30,3 +32,13 @@ def host(tmp_path_factory):
     victim.kill()
     victim.wait()
     server.close()
+
+
+def commands_with(text):
+    """The commands of all processes that contain the text. ps can cut off long ones."""
+    found = []
+    for process in Path("/proc").glob("[0-9]*"):
+        with contextlib.suppress(OSError):
+            command = (process / "cmdline").read_text(errors="replace").replace("\0", " ")
+            found += [command] if text in command else []
+    return found

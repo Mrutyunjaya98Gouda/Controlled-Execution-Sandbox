@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Optional
 
-from controlled_sandbox import isolation
+from controlled_sandbox import gvisor, isolation
 from controlled_sandbox.audit_logger import AuditLogger, LogUnavailable
 from controlled_sandbox.filesystem_guard import FilesystemGuard
 from controlled_sandbox.input_parser import InputParser, InputType, ParsedInput
@@ -59,7 +59,7 @@ class SandboxEngine:
     """
 
     def __init__(self, config_path: Optional[str] = None, require_control_groups: bool = False,
-                 log_dir: Optional[str] = None):
+                 log_dir: Optional[str] = None, use_gvisor: bool = False):
         self.parser = InputParser()
         self.analyzer = StaticAnalyzer()
         self.policy = SecurityPolicy(config_path)
@@ -70,10 +70,11 @@ class SandboxEngine:
         self.monitor = ResourceMonitor(self.resource_limits)
         # Why the memory of all runs together is not limited, or None if it is.
         self.no_control_groups = None
+        load = self.policy.load_limits
+        total = load.total_memory_mb + (load.max_parallel_runs * gvisor.MEMORY_MB if use_gvisor else 0)
+        isolation.use_gvisor(use_gvisor)
         try:
-            self.no_control_groups = isolation.use_control_groups(
-                self.policy.load_limits.total_memory_mb, require_control_groups
-            )
+            self.no_control_groups = isolation.use_control_groups(total, require_control_groups)
         except SandboxUnavailable as e:
             if require_control_groups:
                 raise

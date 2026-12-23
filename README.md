@@ -29,7 +29,7 @@ The checks before the run catch mistakes and give clear messages. **They are not
 
 ## What it does not protect against
 
-- **Bugs in the Linux kernel.** The sandbox shares the host's kernel. For code from strangers on the internet, use a virtual machine or [gVisor](https://gvisor.dev) as well.
+- **Bugs in the Linux kernel.** The sandbox shares the host's kernel. For code from strangers on the internet, use [gVisor](#gvisor) or a virtual machine.
 - **Side channels**, such as measuring the processor's caches.
 - **Heavy use without control groups.** The dashboard limits how many runs happen at a time, but the memory that the kernel uses for them, such as pipes and page tables, is then not counted.
 - **Other users of the same machine.** With `--no-token`, everyone who can log in to it can use the dashboard.
@@ -111,6 +111,17 @@ systemd-run --user --scope -p Delegate=yes controlled-sandbox --require-control-
 ```
 
 `controlled-sandbox check` shows whether this limit works. Without it, the sandbox runs and says so. With `--require-control-groups` it does not start.
+
+### gVisor
+
+[gVisor](https://gvisor.dev) is a second kernel that runs as an ordinary program. The untrusted program talks to it instead of Linux, so a bug in Linux is much harder to reach. Use it for code from strangers:
+
+```bash
+sudo deploy/install-gvisor.sh          # one fixed version, with its checksum
+controlled-sandbox --gvisor run "2 + 2"
+```
+
+All attacks in the table are also tested with it. A run takes several times as long to start ([figures](docs/ESCAPE_MATRIX.md#cost)). For the service, follow the first lines of [deploy/gvisor.conf](deploy/gvisor.conf). Programs may create files only if control groups are active, because the host cannot count files inside gVisor.
 
 ### Policy
 

@@ -15,6 +15,7 @@ from controlled_sandbox import isolation, seccomp_filter
 from controlled_sandbox.isolation import SandboxUnavailable, run_command, run_python, run_unrestricted_python
 from controlled_sandbox.resource_monitor import ResourceLimits
 from controlled_sandbox.sandbox_engine import SandboxEngine
+from tests.conftest import commands_with
 
 POLICY = json.loads((Path(isolation.HERE) / "policy_config.json").read_text())["python"]
 # Generous, so that an attack cannot fail merely because ctypes did not fit.
@@ -165,10 +166,14 @@ def test_an_interrupted_supervisor_stops_the_program(monkeypatch):
 
 def test_nothing_keeps_running_after_a_stop():
     marker = f"marker_{uuid.uuid4().hex}"
-    run_unrestricted_python(f"import time; {marker} = 1; time.sleep(60)", ResourceLimits(max_wall_time=1))
+    code = f"import time; {marker} = 1; time.sleep(60)"
+    run = threading.Thread(target=run_unrestricted_python, args=(code, ResourceLimits(max_wall_time=1)))
+    run.start()
+    seen = False
+    while run.is_alive():
+        seen = seen or bool(commands_with(marker))
     time.sleep(0.2)
-    processes = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
-    assert marker not in processes
+    assert seen and not commands_with(marker)
 
 
 def test_parallel_runs():
@@ -272,7 +277,7 @@ def test_harmless_commands_work(command):
 @pytest.fixture
 def forget_checks():
     def clear():
-        for name in ("require_isolation", "_require_file_count", "_tools", "_python_mounts"):
+        for name in ("require_isolation", "_require_file_count", "_tools", "_python_files"):
             getattr(isolation, name).cache_clear()
 
     clear()

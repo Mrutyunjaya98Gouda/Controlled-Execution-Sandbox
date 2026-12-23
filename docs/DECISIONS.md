@@ -22,3 +22,6 @@
 | Each run is logged before it starts | Otherwise a run that brings down the sandbox would leave no trace |
 | The service does not use `PrivateUsers`, `ProtectControlGroups`, `ProtectKernelLogs`, `ProtectKernelTunables`, `ProtectProc` or `RestrictNamespaces` | bubblewrap needs what they take away, and it protects more than they do |
 | The log does not use the author's Tamper-Evident log yet | That library has no release, and a dependency on a commit cannot be locked with a hash of its file |
+| gVisor runs as an ordinary user, without its own control groups and network | It needs no rights that bubblewrap does not need. The sandbox puts it into the control group of the run, with 96 MB more for gVisor itself |
+| gVisor gets the same list of system calls | Otherwise a program could start processes there, which it cannot do in bubblewrap |
+| gVisor is installed in one fixed version with a checksum in this repository | The newest version would be code that nobody here has tested. Somebody has to raise the version |

@@ -29,13 +29,14 @@ jobs:
         run: |
           sudo cp deploy/bwrap.apparmor /etc/apparmor.d/bwrap
           sudo systemctl reload apparmor
+      - run: sudo deploy/install-gvisor.sh
       - run: pip install --require-hashes -r requirements-dev.txt
       - run: ruff check .
       - name: Tests as an ordinary user, in a delegated control group
         run: |
           sudo loginctl enable-linger "$(id -un)"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          systemd-run --user --scope -q -p Delegate=yes env REQUIRE_CONTROL_GROUPS=1 \
+          systemd-run --user --scope -q -p Delegate=yes env REQUIRE_CONTROL_GROUPS=1 REQUIRE_GVISOR=1 \
             "$(which python)" -m pytest -q
       - name: The same tests without a control group
         run: pytest -q
@@ -43,7 +44,7 @@ jobs:
         run: |
           # Outside the home folder, which nobody else may read.
           cp -r . /tmp/as-root && cd /tmp/as-root
-          sudo systemd-run --scope -q -p Delegate=yes env REQUIRE_CONTROL_GROUPS=1 \
+          sudo systemd-run --scope -q -p Delegate=yes env REQUIRE_CONTROL_GROUPS=1 REQUIRE_GVISOR=1 \
             "$(which python)" -m pytest -q -p no:cacheprovider
       - run: python -m benchmarks.escape_matrix >> "$GITHUB_STEP_SUMMARY"
 
@@ -57,5 +58,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap python3-venv
+      - run: sudo deploy/install-gvisor.sh
       - name: Install, attack, upgrade, roll back and remove the service
         run: THROW_AWAY_MACHINE=yes tests/service.sh

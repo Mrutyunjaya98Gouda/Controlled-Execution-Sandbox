@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from benchmarks.attacks import ATTACKS, DISGUISED
+from controlled_sandbox import gvisor, isolation
 from controlled_sandbox.isolation import run_unrestricted_python
 from controlled_sandbox.resource_monitor import ResourceLimits
 from controlled_sandbox.sandbox_engine import SandboxEngine
@@ -66,6 +67,10 @@ def main() -> None:
     sandboxed = milliseconds(lambda: run_unrestricted_python("pass", ROOMY))
     print("\n## Cost\n")
     print(f"Starting Python takes {plain:.0f} ms (median of 30). In the sandbox it takes {sandboxed:.0f} ms.")
+    if gvisor.find():
+        isolation.use_gvisor()
+        run_unrestricted_python("pass", ROOMY)  # the first one tests the sandbox
+        print(f"In gVisor it takes {milliseconds(lambda: run_unrestricted_python('pass', ROOMY)):.0f} ms.")
     sys.exit(1 if failures else 0)
 
 

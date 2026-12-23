@@ -28,6 +28,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="do nothing if the memory of all runs together cannot be limited",
     )
+    parser.add_argument("--gvisor", action="store_true", help="run programs in gVisor, for code from strangers")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
 
     run = commands.add_parser("run", help="run one input and exit with 0, or 1 if it failed or was refused")
@@ -89,9 +90,9 @@ def main(arguments: list[str] | None = None) -> int:
             server.log_to_stderr()
             # Taken out of the environment, so that programs started from here do not get it.
             users = server.load_users(args.users, os.environ.pop("SANDBOX_DASHBOARD_TOKEN", ""), args.no_token)
-            require_isolation()
-        engine = SandboxEngine(args.policy, args.require_control_groups, args.log_dir)
+        engine = SandboxEngine(args.policy, args.require_control_groups, args.log_dir, args.gvisor)
         if args.command == "serve":
+            require_isolation()
             server.serve(args.host, args.port, users, engine)
             return 0
         if args.command == "run":

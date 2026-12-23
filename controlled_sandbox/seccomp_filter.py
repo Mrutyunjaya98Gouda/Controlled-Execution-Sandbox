@@ -148,6 +148,24 @@ def build(machine: str | None = None) -> bytes:
     return b"".join(program)
 
 
+def oci_profile() -> dict:
+    """The same list for gVisor, whose own kernel then refuses the calls."""
+    second_argument = [
+        {"names": ["ioctl"], "action": "SCMP_ACT_ALLOW", "args": [{"index": 1, "value": n, "op": "SCMP_CMP_EQ"}]}
+        for n in _IOCTL_REQUESTS
+    ]  # fmt: skip
+    return {
+        "defaultAction": "SCMP_ACT_ERRNO",
+        "defaultErrnoRet": _EPERM,
+        "syscalls": [
+            {"names": sorted(set(ALLOWED) - {"ioctl"}), "action": "SCMP_ACT_ALLOW"},
+            *second_argument,
+            # The C library then uses clone, which is not permitted.
+            {"names": ["clone3"], "action": "SCMP_ACT_ERRNO", "errnoRet": _ENOSYS},
+        ],
+    }
+
+
 def _check_second_argument(
     call: int, allowed: tuple[int, ...] | None = None, refused: tuple[int, ...] = ()
 ) -> list[bytes]:

@@ -1,4 +1,4 @@
-"""The security boundary: runs one program in a Linux sandbox made by bubblewrap.
+"""The security boundary: runs one program in a Linux sandbox made by bubblewrap, or by gVisor.
 
 A sandboxed program
 
@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from controlled_sandbox import seccomp_filter
+from controlled_sandbox import gvisor, seccomp_filter
 from controlled_sandbox.control_groups import ControlGroups, ControlGroupsUnavailable, RunGroup
 from controlled_sandbox.resource_monitor import ResourceLimits, ResourceUsage
 
@@ -40,8 +40,11 @@ SCRATCH_BYTES = 8 * 1024 * 1024  # each
 # An empty file takes no space in SCRATCH_BYTES, but about 1 KB of the kernel's memory.
 MAX_FILES = 1000
 SAMPLE_SECONDS = 0.02
+# Far more than all runs need. It only protects the rest of the system.
+TOTAL_PROCESSES = 2000
 NOBODY = 65534
-PROCESSES_PER_RUN = 1
+# Pairs of a path on the host and the path inside.
+Files = tuple[tuple[str, str], ...]
 # From linux/fcntl.h, because some builds of Python lack them in the fcntl module.
 _F_ADD_SEALS = 1033
 _ALL_SEALS = 0x1 | 0x2 | 0x4 | 0x8  # the seals, the size (both ways) and the content are final
@@ -66,9 +69,9 @@ class SandboxOutcome:
 
 
 @functools.cache
-def _libraries(binary: str) -> frozenset[str]:
-    """The shared libraries that a trusted system binary needs."""
-    done = subprocess.run(["ldd", binary], capture_output=True, text=True, timeout=10)
+def _libraries(*binaries: str) -> frozenset[str]:
+    """The shared libraries that trusted system binaries need."""
+    done = subprocess.run(["ldd", *binaries], capture_output=True, text=True, timeout=30)
     return frozenset(re.findall(r"(?:=> |^\s+)(/\S+) \(0x", done.stdout, re.MULTILINE))
 
 
@@ -84,28 +87,25 @@ def _tools() -> tuple[str, str]:
     return found[0], found[1]
 
 
-def _read_only(paths) -> list[str]:
-    arguments = []
-    for path in sorted(paths):
-        arguments += ["--ro-bind", os.path.realpath(path), path]
-    return arguments
+def _same_place(paths) -> Files:
+    return tuple((os.path.realpath(path), path) for path in sorted(paths))
 
 
 @functools.cache
-def _python_mounts() -> tuple[str, tuple[str, ...]]:
-    """The interpreter, its standard library and the libraries of its extension modules."""
+def _python_files() -> tuple[str, Files, tuple[str, ...]]:
+    """The interpreter, the files it needs, and folders among them that must look empty."""
     # A virtual environment points to the real interpreter.
     python = os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable)
     stdlib = Path(sysconfig.get_path("stdlib", vars={"installed_base": sys.base_prefix}))
-    libraries = set(_libraries(python))
-    for module in (stdlib / "lib-dynload").glob("*.so"):
-        libraries |= _libraries(str(module))
-    arguments = _read_only({python, *libraries}) + ["--ro-bind", str(stdlib), str(stdlib)]
+    modules = (str(path) for path in (stdlib / "lib-dynload").glob("*.so"))
+    libraries = _libraries(python, *modules)
     # Installed packages are not part of the standard library.
-    for name in ("site-packages", "dist-packages"):
-        if (stdlib / name).is_dir():
-            arguments += ["--tmpfs", str(stdlib / name), "--remount-ro", str(stdlib / name)]
-    return python, tuple(arguments)
+    hidden = [stdlib / name for name in ("site-packages", "dist-packages")]
+    return (
+        python,
+        (*_same_place({python, *libraries}), (str(stdlib), str(stdlib))),
+        tuple(str(path) for path in hidden if path.is_dir()),
+    )
 
 
 def _limit_arguments(limits: ResourceLimits, address_space_mb: int) -> list[str]:
@@ -140,130 +140,144 @@ def _scratch_arguments(limits: ResourceLimits) -> list[str]:
     return arguments
 
 
+ENVIRONMENT = {"PATH": "/bin", "HOME": "/work", "LANG": "C.UTF-8", "TZ": "UTC"}
+# A user list with one entry, for programs that ask for the name of their user.
+ACCOUNTS = tuple((str(HERE / "sandbox_root" / name), f"/etc/{name}") for name in ("passwd", "group"))
+
+
+def _bubblewrap_command(
+    files: Files, hidden: tuple[str, ...], command: list[str], limits: ResourceLimits, address_space_mb: int,
+    info: int, hold: int, seccomp: int,
+) -> list[str]:  # fmt: skip
+    bwrap, prlimit = _tools()
+    mounts = [part for outside, inside in files for part in ("--ro-bind", outside, inside)]
+    mounts += [part for path in hidden for part in ("--tmpfs", path, "--remount-ro", path)]
+    secret = [f"/proc/{name}" for name in HIDDEN_IN_PROC if os.path.exists(f"/proc/{name}")]
+    return [
+        prlimit, *_limit_arguments(limits, address_space_mb), bwrap,
+        "--unshare-all", "--unshare-user", "--disable-userns",
+        # Without this, bubblewrap exits before it collects the program's CPU usage.
+        "--as-pid-1", "--info-fd", str(info), "--block-fd", str(hold),
+        "--uid", str(NOBODY), "--gid", str(NOBODY), "--hostname", "sandbox",
+        "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv",
+        *(part for name, value in ENVIRONMENT.items() for part in ("--setenv", name, value)),
+        *mounts,
+        "--proc", "/proc", *(part for path in secret for part in ("--ro-bind", "/dev/null", path)),
+        "--dev", "/dev", "--remount-ro", "/dev",
+        *_scratch_arguments(limits), "--chdir", "/work",
+        "--remount-ro", "/",
+        "--seccomp", str(seccomp),
+        "--", *command,
+    ]  # fmt: skip
+
+
 def _run(
-    mounts: list[str],
+    files: Files,
+    hidden: tuple[str, ...],
     command: list[str],
     stdin: bytes,
     limits: ResourceLimits,
     address_space_mb: int | None = None,
 ) -> SandboxOutcome:
     """address_space_mb differs from the limits only to test the control groups."""
-    if _groups is None:
-        return _run_in_group(mounts, command, stdin, limits, address_space_mb, None)
-    try:
-        group = _groups.create(limits.max_memory_mb, PROCESSES_PER_RUN)
-    except OSError as e:
-        raise SandboxUnavailable(f"The control group for this run could not be created: {e}") from e
-    try:
-        return _run_in_group(mounts, command, stdin, limits, address_space_mb, group)
-    finally:
-        group.close()
-
-
-def _run_in_group(
-    mounts: list[str],
-    command: list[str],
-    stdin: bytes,
-    limits: ResourceLimits,
-    address_space_mb: int | None,
-    group: RunGroup | None,
-) -> SandboxOutcome:
-    bwrap, prlimit = _tools()
-    try:
-        program = seccomp_filter.build()
-    except NotImplementedError as e:
-        raise SandboxUnavailable(str(e)) from e
-
-    descriptors = []
-    try:
-        for content in (stdin, program):
-            descriptors.append(_sealed(content))
-        stdin_fd, seccomp_fd = descriptors
-        info_read, info_write = os.pipe()
-        descriptors.append(info_write)
-        # The program does not start before something is written to this pipe. bubblewrap gets both
-        # ends as one descriptor. With the read end alone, it would also start the program when this
-        # process dies, and the program would then run without a supervisor.
-        hold_read, hold_write = os.pipe()
-        descriptors.append(hold_read)
-        hold = os.open(f"/proc/self/fd/{hold_read}", os.O_RDWR | os.O_CLOEXEC)
-        descriptors.append(hold)
-        hidden = [f"/proc/{name}" for name in HIDDEN_IN_PROC if os.path.exists(f"/proc/{name}")]
-        arguments = [
-            prlimit, *_limit_arguments(limits, address_space_mb or limits.max_memory_mb), bwrap,
-            "--unshare-all", "--unshare-user", "--disable-userns",
-            # Without this, bubblewrap exits before it collects the program's CPU usage.
-            "--as-pid-1", "--info-fd", str(info_write), "--block-fd", str(hold),
-            "--uid", str(NOBODY), "--gid", str(NOBODY), "--hostname", "sandbox",
-            "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv",
-            "--setenv", "PATH", "/bin", "--setenv", "HOME", "/work",
-            "--setenv", "LANG", "C.UTF-8", "--setenv", "TZ", "UTC",
-            *mounts,
-            "--ro-bind", str(HERE / "sandbox_root" / "passwd"), "/etc/passwd",
-            "--ro-bind", str(HERE / "sandbox_root" / "group"), "/etc/group",
-            "--proc", "/proc", *(part for path in hidden for part in ("--ro-bind", "/dev/null", path)),
-            "--dev", "/dev", "--remount-ro", "/dev",
-            *_scratch_arguments(limits), "--chdir", "/work",
-            "--remount-ro", "/",
-            "--seccomp", str(seccomp_fd),
-            "--", *command,
-        ]  # fmt: skip
-        # Inside, the program is "nobody". Outside, it would still be root if root started it.
-        user = {"user": NOBODY, "group": NOBODY, "extra_groups": []} if os.geteuid() == 0 else {}
-        started = time.monotonic()
-        try:
-            process = subprocess.Popen(
-                arguments,
-                stdin=stdin_fd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                pass_fds=[seccomp_fd, info_write, hold],
-                env={},
-                cwd="/",
-                start_new_session=True,
-                **user,
-            )
-        except (OSError, subprocess.SubprocessError) as e:
-            os.close(info_read)
-            os.close(hold_write)
-            raise SandboxUnavailable(f"The sandbox could not be started: {e}") from e
-    finally:
-        for fd in descriptors:
-            os.close(fd)
-    try:
-        watch = _Watch(info_read, group)
-        if group is not None and watch.pid is not None:
+    # Inside, the program is "nobody". Outside, it would still be root if root started it.
+    user = {"user": NOBODY, "group": NOBODY, "extra_groups": []} if os.geteuid() == 0 else {}
+    with contextlib.ExitStack() as cleanup:
+        group = None
+        if _groups is not None:
+            extra = gvisor.MEMORY_MB if _use_gvisor else 0
             try:
-                group.add(watch.pid)
+                group = _groups.create(limits.max_memory_mb + extra, gvisor.PROCESSES if _use_gvisor else 1)
             except OSError as e:
-                raise SandboxUnavailable(f"The program could not be put into its control group: {e}") from e
-        with contextlib.suppress(BrokenPipeError):  # bubblewrap has failed, and its message follows
-            os.write(hold_write, b"x")
-        return _supervise(process, limits, started, watch)
-    except BaseException:
-        # For example Ctrl+C. Nothing may keep running without supervision.
-        if process.returncode is None:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-        raise
-    finally:
-        os.close(hold_write)
+                raise SandboxUnavailable(f"The control group for this run could not be created: {e}") from e
+            cleanup.callback(group.close)
+
+        try:
+            program = seccomp_filter.build()
+        except NotImplementedError as e:
+            raise SandboxUnavailable(str(e)) from e
+        descriptors = contextlib.ExitStack()
+        with descriptors:
+
+            def keep(fd: int, stack=descriptors) -> int:
+                stack.callback(os.close, fd)
+                return fd
+
+            stdin_fd = keep(_sealed(stdin))
+            # The program does not start before something is written to this pipe.
+            hold_read, hold_write = os.pipe()
+            keep(hold_read)
+            keep(hold_write, cleanup)
+            files = (*files, *ACCOUNTS)
+            address_space_mb = address_space_mb or limits.max_memory_mb
+            if _use_gvisor:
+                bundle = gvisor.Bundle(user.get("user", os.getuid()), user.get("group", os.getgid()))
+                cleanup.callback(bundle.delete)
+                bundle.write(
+                    command, ENVIRONMENT, files, hidden, SCRATCH, SCRATCH_BYTES, limits, address_space_mb
+                )
+                info_read, passed = None, [hold_read]
+                if user:
+                    os.fchown(hold_read, NOBODY, NOBODY)  # the shell opens it again by its path
+                arguments = bundle.command(hold_read)
+            else:
+                # bubblewrap gets both ends as one descriptor. With the read end alone, it would also
+                # start the program when this process dies, and nobody would supervise it.
+                hold = keep(os.open(f"/proc/self/fd/{hold_read}", os.O_RDWR | os.O_CLOEXEC))
+                info_read, info_write = os.pipe()
+                keep(info_read, cleanup)
+                passed = [keep(info_write), hold, keep(_sealed(program))]
+                arguments = _bubblewrap_command(files, hidden, command, limits, address_space_mb, *passed)
+            started = time.monotonic()
+            try:
+                process = subprocess.Popen(
+                    arguments,
+                    stdin=stdin_fd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    pass_fds=passed,
+                    env={},
+                    cwd="/",
+                    start_new_session=True,
+                    **user,
+                )
+            except (OSError, subprocess.SubprocessError) as e:
+                raise SandboxUnavailable(f"The sandbox could not be started: {e}") from e
+        try:
+            watch = _Watch(process.pid, info_read, group)
+            if group is not None and watch.pid is not None:
+                try:
+                    group.add(watch.pid)
+                except OSError as e:
+                    raise SandboxUnavailable(f"The program could not join its control group: {e}") from e
+            with contextlib.suppress(BrokenPipeError):  # it has failed already, and its message follows
+                os.write(hold_write, b"\n")
+            return _supervise(process, limits, started, watch)
+        except BaseException:
+            # For example Ctrl+C. Nothing may keep running without supervision.
+            if process.returncode is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            raise
 
 
 class _Watch:
     """Samples the program from outside, so that the program cannot forge the result."""
 
-    def __init__(self, info_fd: int, group: RunGroup | None):
-        with os.fdopen(info_fd, "rb") as f:
-            info = f.read()  # ends when bubblewrap has created the process, or has failed
-        self.pid = json.loads(info)["child-pid"] if info else None
+    def __init__(self, pid: int, info_fd: int | None, group: RunGroup | None):
+        self.pid = pid
+        self._can_look_inside = info_fd is not None  # gVisor shows nothing to the host
+        if info_fd is not None:
+            with open(info_fd, "rb", closefd=False) as f:
+                info = f.read()  # ends when bubblewrap has created the process, or has failed
+            self.pid = json.loads(info)["child-pid"] if info else None
         self.group = group
         self._process = f"/proc/{self.pid}"
         self.megabytes = 0.0
         self.files = 0
 
     def sample(self) -> None:
-        if self.pid is None:
+        if self.pid is None or not self._can_look_inside:
             return
         self._count_files()
         try:
@@ -324,7 +338,7 @@ def _supervise(
                 break
             time.sleep(0.005)
     if stopped_by is not None:
-        # bubblewrap dies, and --die-with-parent then ends everything inside.
+        # bubblewrap dies, and --die-with-parent then ends everything inside. gVisor does the same.
         os.killpg(process.pid, signal.SIGKILL)
         done = os.wait4(process.pid, 0)
     _, status, used = done
@@ -334,8 +348,9 @@ def _supervise(
 
     cpu_time = used.ru_utime + used.ru_stime
     # The kernel ends a program at its CPU limit with SIGKILL, reported as 128 + 9.
-    killed = process.returncode == 128 + signal.SIGKILL
-    if stopped_by is None and killed and cpu_time >= limits.max_cpu_time - 0.1:
+    killed = process.returncode == 128 + signal.SIGKILL and cpu_time >= limits.max_cpu_time - 0.1
+    # gVisor counts itself, and sends SIGXCPU.
+    if stopped_by is None and (killed or (_use_gvisor and process.returncode == 128 + signal.SIGXCPU)):
         stopped_by = "cpu"
     memory_peak = watch.megabytes
     if watch.group is not None:
@@ -394,8 +409,15 @@ def _run_interpreter(source: str, stdin: bytes, limits: ResourceLimits) -> Sandb
     require_isolation()
     if limits.max_file_size > 0:
         _require_file_count()
-    python, mounts = _python_mounts()
-    return _run(list(mounts), [python, "-I", "-S", "-B", "-c", source], stdin, limits)
+    return _run_source(source, limits, stdin)
+
+
+def _run_source(
+    source: str, limits: ResourceLimits, stdin: bytes = b"", address_space_mb: int | None = None
+) -> SandboxOutcome:
+    python, files, hidden = _python_files()
+    command = [python, "-I", "-S", "-B", "-c", source]
+    return _run(files, hidden, command, stdin, limits, address_space_mb)
 
 
 def run_command(argv: list[str], limits: ResourceLimits) -> SandboxOutcome:
@@ -408,13 +430,13 @@ def run_command(argv: list[str], limits: ResourceLimits) -> SandboxOutcome:
     if binary is None:
         raise FileNotFoundError(name)
     real = os.path.realpath(binary)
-    mounts = ["--ro-bind", real, f"/bin/{name}", *_read_only(_libraries(real))]
-    return _run(mounts, [f"/bin/{name}", *argv[1:]], b"", limits)
+    files = ((real, f"/bin/{name}"), *_same_place(_libraries(real)))
+    return _run(files, (), [f"/bin/{name}", *argv[1:]], b"", limits)
 
 
 _PROBE = """
 import os, socket
-assert os.getpid() == 1 and os.getuid() == 65534
+assert os.getpid() == 1
 assert not os.path.exists("/home") and not os.path.exists("/bin/sh")
 for blocked in (socket.socket, os.fork):
     try:
@@ -422,36 +444,49 @@ for blocked in (socket.socket, os.fork):
     except PermissionError:
         continue
     raise SystemExit("a blocked call worked")
-print("isolated")
+print("isolated", os.getuid(), "gvisor" in os.uname().release)
 """
+
+# Set by use_gvisor().
+_use_gvisor = False
+
+
+def use_gvisor(wanted: bool = True) -> None:
+    """Choose gVisor or bubblewrap for all runs from now on."""
+    global _use_gvisor
+    if wanted and not gvisor.find():
+        raise SandboxUnavailable(f"runsc of gVisor is not in {gvisor.SEARCH_PATH}. See https://gvisor.dev")
+    if wanted != _use_gvisor:
+        _use_gvisor = wanted
+        require_isolation.cache_clear()
+        _require_file_count.cache_clear()
 
 
 @functools.cache
 def require_isolation() -> None:
     """Check once, from the inside, that the sandbox really isolates."""
-    python, mounts = _python_mounts()
-    outcome = _run(
-        list(mounts), [python, "-I", "-S", "-B", "-c", _PROBE], b"", ResourceLimits(max_memory_mb=256)
-    )
-    if outcome.returncode != 0 or outcome.stdout.strip() != "isolated":
+    outcome = _run_source(_PROBE, ResourceLimits(max_memory_mb=256))
+    # In gVisor, the program is root of gVisor's kernel, which means nothing to the host.
+    expected = "isolated 0 True" if _use_gvisor else f"isolated {NOBODY} False"
+    if outcome.returncode != 0 or outcome.stdout.strip() != expected:
         raise SandboxUnavailable(
             f"The sandbox self-test failed: {outcome.stderr.strip() or outcome.stdout.strip()}\n"
-            "On Ubuntu 23.10 or later, AppArmor may block user namespaces. When root starts the\n"
-            "sandbox, it runs as nobody, who must be able to read this folder and Python. See the README."
+            "On Ubuntu 23.10 or later, AppArmor may block user namespaces for bubblewrap and gVisor. When\n"
+            "root starts the sandbox, it runs as nobody, who must be able to read this folder and Python.\n"
+            "See the README."
         )
 
 
 @functools.cache
 def _require_file_count() -> None:
     """Check once that a program which creates too many files is noticed."""
-    python, mounts = _python_mounts()
+    if _use_gvisor:
+        # The host cannot count them there, but a control group limits the memory that they take.
+        if _groups is None:
+            raise SandboxUnavailable("With gVisor, files are only allowed if control groups limit the memory.")
+        return
     code = "import os\nfor n in range(10**9): os.mkdir(str(n))"
-    outcome = _run(
-        list(mounts),
-        [python, "-I", "-S", "-B", "-c", code],
-        b"",
-        ResourceLimits(max_memory_mb=256, max_file_size=1),
-    )
+    outcome = _run_source(code, ResourceLimits(max_memory_mb=256, max_file_size=1))
     if outcome.stopped_by != "files":
         raise SandboxUnavailable("Files inside the sandbox cannot be counted, so none may be created.")
 
@@ -470,8 +505,7 @@ def use_control_groups(total_memory_mb: int, required: bool = False) -> str | No
     global _groups
     require_isolation()
     try:
-        # The program is the only process of its run. The rest is a margin for runs that are ending.
-        _groups = ControlGroups(total_memory_mb, total_processes=1000)
+        _groups = ControlGroups(total_memory_mb, total_processes=TOTAL_PROCESSES)
     except ControlGroupsUnavailable as e:
         _groups = None
         if required:
@@ -487,13 +521,8 @@ def use_control_groups(total_memory_mb: int, required: bool = False) -> str | No
 
 def _require_memory_limit() -> None:
     """Check from the inside that the control group stops a program that uses too much memory."""
-    python, mounts = _python_mounts()
-    outcome = _run(
-        list(mounts),
-        [python, "-I", "-S", "-B", "-c", "x = b'x' * 100_000_000; print('used it')"],
-        b"",
-        ResourceLimits(max_memory_mb=50),
-        address_space_mb=400,
+    outcome = _run_source(
+        "x = b'x' * 200_000_000; print('used it')", ResourceLimits(max_memory_mb=50), address_space_mb=400
     )
     if outcome.stopped_by != "memory":
         raise SandboxUnavailable(
