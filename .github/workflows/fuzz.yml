@@ -1,0 +1,33 @@
+name: Fuzzing for a longer time
+
+on:
+  schedule:
+    - cron: "17 3 * * 6"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: |
+          sudo cp deploy/bwrap.apparmor /etc/apparmor.d/bwrap
+          sudo systemctl reload apparmor
+      - run: pip install --require-hashes -r requirements-dev.txt
+      - run: pytest -q -n 2 tests/test_fuzz.py
+        env:
+          FUZZ_SECONDS: "900"

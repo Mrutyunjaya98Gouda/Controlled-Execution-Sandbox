@@ -219,16 +219,18 @@ class AuditLogger:
     def get_all_logs(self, limit: int = 100) -> list[dict]:
         """Read log entries from the persistent log file."""
         try:
-            with open(self.log_file, encoding="utf-8") as f:
+            with open(self.log_file, encoding="utf-8", errors="replace") as f:
                 lines = deque(f, maxlen=limit)
         except OSError:
             return []
         entries = []
         for line in lines:
             try:
-                entries.append(json.loads(line))
-            except json.JSONDecodeError:
+                entry = json.loads(line)
+            except ValueError:
                 continue
+            if isinstance(entry, dict):
+                entries.append(entry)
         return entries
 
     def _entries(self, user: Optional[str] = None) -> list[AuditEntry]:

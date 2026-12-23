@@ -81,6 +81,9 @@ class SecurityPolicy:
         try:
             with open(self.config_path, encoding="utf-8") as f:
                 config = json.load(f)
+            for section in ("resource_limits", "load_limits"):
+                if not isinstance(config[section], dict):
+                    raise ValueError(f"{section} must be an object with names and values")
             for section, names in self.REQUIRED_LISTS.items():
                 for name in names:
                     values = config[section][name]
@@ -259,8 +262,6 @@ class SecurityPolicy:
 
         return {
             "python_allowed_modules": len(py_config.get("allowed_modules", [])),
-            "python_blocked_modules": len(py_config.get("blocked_modules", [])),
-            "python_blocked_builtins": len(py_config.get("blocked_builtins", [])),
             "shell_allowed_commands": len(sh_config.get("allowed_commands", [])),
             "shell_blocked_commands": len(sh_config.get("blocked_commands", [])),
             "dangerous_patterns": len(self.config.get("dangerous_patterns", [])),

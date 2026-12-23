@@ -165,6 +165,17 @@ body::before {
     animation: pulse 2s ease-in-out infinite;
 }
 
+.status-indicator.bad {
+    background: rgba(239, 68, 68, 0.1);
+    border-color: rgba(239, 68, 68, 0.3);
+    color: var(--accent-red);
+}
+
+.status-indicator.bad .status-dot {
+    background: var(--accent-red);
+    animation: none;
+}
+
 @keyframes pulse {
     0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.4); }
     50% { opacity: 0.7; box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }

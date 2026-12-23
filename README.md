@@ -2,6 +2,8 @@
 
 Runs Python snippets and simple commands that you do not trust, inside an isolated Linux sandbox. It has a command line, a web dashboard and a REST API.
 
+**Beta.** There is no release yet, and no independent person has reviewed the security. [docs/READINESS.md](docs/READINESS.md) says what is tested and what is open.
+
 [![CI](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/actions/workflows/ci.yml/badge.svg)](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/actions/workflows/ci.yml)
 
 ## How it protects the host
@@ -35,6 +37,8 @@ The checks before the run catch mistakes and give clear messages. **They are not
 - **Other users of the same machine.** With `--no-token`, everyone who can log in to it can use the dashboard.
 - **Facts about the host.** A program can see the kernel version, the processor, the size and use of the memory, the uptime, and the path and disk of the files that make up its root.
 - It has had no independent security review.
+
+The [threat model](docs/THREAT_MODEL.md) has the architecture, the attackers, and the test for each promise.
 
 ## Install
 
@@ -125,23 +129,37 @@ All attacks in the table are also tested with it. A run takes several times as l
 
 ### Policy
 
-The allowed modules, commands and limits are in [policy_config.json](controlled_sandbox/policy_config.json). Change a copy and use it with `controlled-sandbox --policy FILE`. The service uses `/etc/controlled-sandbox/policy.json`. Raise `max_file_size_bytes` to let programs write to `/work` and `/tmp`. A policy with a mistake in it is refused, and nothing runs.
+The allowed modules, commands and limits are in [policy_config.json](controlled_sandbox/policy_config.json). Change a copy and use it with `controlled-sandbox --policy FILE`. The service uses `/etc/controlled-sandbox/policy.json`. Raise `max_file_size_bytes` to let programs write to `/work` and `/tmp`. A policy with a mistake in it is refused, and nothing runs. [docs/OPERATIONS.md](docs/OPERATIONS.md) explains every setting, and what to do about error messages.
 
 ### Log
 
 Each run is written down before it starts, and again with its result. If the first entry cannot be written, nothing runs. A start without a result means that the sandbox was stopped in between. The log is in `~/.local/state/controlled-sandbox`, or in `/var/lib/controlled-sandbox` for the service, and only its owner can read it. It is cut into two files of about 10 MB, and older entries are dropped.
 
+## Speed
+
+Measured with `python -m benchmarks.load` on a virtual machine with 4 processors (Intel Xeon, 2.1 GHz), 16 GB, Linux 6.18 and Python 3.13. Each client sends a short program over HTTP and waits for the answer. Four runs happen at a time.
+
+| Clients | Runs per second | Median | 95 % faster than | Refused (429) | With gVisor: runs per second | Median |
+|---|---|---|---|---|---|---|
+| 1 | 27 | 35 ms | 47 ms | 0 | 8 | 131 ms |
+| 2 | 51 | 38 ms | 48 ms | 0 | 13 | 156 ms |
+| 4 | 80 | 49 ms | 65 ms | 0 | 16 | 229 ms |
+| 8 | 80 | 101 ms | 122 ms | 0 | 20 | 427 ms |
+| 16 | 80 | 205 ms | 240 ms | 0 | 21 | 880 ms |
+| 32 | 81 | 416 ms | 463 ms | 0 | 25 | 1711 ms |
+| 64 | 67 | 598 ms | 704 ms | 1962 | 24 | 2160 ms |
+
+No request failed. With 64 clients, the queue of 32 is full, and the server refuses the rest at once instead of slowing down. It used 47 MB of memory.
+
 ## Test
 
 ```bash
-pip install --require-hashes -r requirements-dev.txt
-pytest -n 4
-systemd-run --user --scope -p Delegate=yes python -m pytest   # with the tests of control groups
-python -m benchmarks.escape_matrix
+./check.sh                            # linter, all tests and coverage
+python -m benchmarks.escape_matrix    # the attacks as a table
 ```
 
 Attacks run inside the sandbox without the earlier checks. Where it is safe, the same attack also runs outside as a control, to show that it would work without the sandbox.
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) for changes, and [SECURITY.md](SECURITY.md) to report a vulnerability.
