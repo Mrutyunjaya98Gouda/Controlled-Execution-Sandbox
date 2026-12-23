@@ -2,7 +2,7 @@
 
 Runs Python snippets and simple commands that you do not trust, inside an isolated Linux sandbox. It has a command line, a web dashboard and a REST API.
 
-**Beta.** There is no release yet, and no independent person has reviewed the security. [docs/READINESS.md](docs/READINESS.md) says what is tested and what is open.
+**Beta.** No independent person has reviewed the security. [docs/READINESS.md](docs/READINESS.md) says what is tested and what is open, and [docs/COMPARISON.md](docs/COMPARISON.md) when another tool is the better choice.
 
 [![CI](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/actions/workflows/ci.yml/badge.svg)](https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox/actions/workflows/ci.yml)
 
@@ -21,21 +21,22 @@ input -> parser -> analyzer -> policy -> path rules -> isolated run -> audit log
 | Network | None. Sockets cannot be created |
 | Processes | Sees only itself. Cannot start a process or thread |
 | Privileges | An unprivileged user without capabilities, also when root starts the sandbox |
-| System calls | A seccomp filter allows only the calls that such a program needs (138 on x86_64, 115 on ARM64), and refuses all others, also those of later kernels |
+| System calls | A seccomp filter allows only the calls that such a program needs (137 on x86_64, 114 on ARM64), and refuses all others, also those of later kernels |
 | Limits | 5 s of CPU, 10 s in total, 128 MB of address space, 10 KB of output. If you allow files: 8 MB in each of the two folders and 1000 files in total |
 | Memory of the kernel, processes, and all runs together | With [control groups](#limits-for-all-runs-together): 128 MB and one process for each run, 512 MB for all runs |
 
 If any part cannot be set up, nothing runs. The sandbox tests itself from the inside before the first run.
 
-The checks before the run catch mistakes and give clear messages. **They are not a security boundary**, and it is easy to get past them. [docs/ESCAPE_MATRIX.md](docs/ESCAPE_MATRIX.md) shows examples, and the result of 33 attacks on the isolation alone.
+The checks before the run catch mistakes and give clear messages. **They are not a security boundary**, and it is easy to get past them. [docs/ESCAPE_MATRIX.md](docs/ESCAPE_MATRIX.md) shows examples, and the result of 35 attacks on the isolation alone. They work on your text in a process of their own, which the kernel ends after 2 seconds of processor time, so that no input can stop the server.
 
 ## What it does not protect against
 
 - **Bugs in the Linux kernel.** The sandbox shares the host's kernel. For code from strangers on the internet, use [gVisor](#gvisor) or a virtual machine.
-- **Side channels**, such as measuring the processor's caches.
+- **Side channels**, such as measuring the processor's caches. Two programs that work together can also use them to exchange data.
 - **Heavy use without control groups.** The dashboard limits how many runs happen at a time, but the memory that the kernel uses for them, such as pipes and page tables, is then not counted.
 - **Other users of the same machine.** With `--no-token`, everyone who can log in to it can use the dashboard.
-- **Facts about the host.** A program can see the kernel version, the processor, the size and use of the memory, the uptime, and the path and disk of the files that make up its root.
+- **Facts about the host.** A program can see the kernel version, the processor, the size and use of the memory, the load, the uptime, and the path and disk of the files that make up its root.
+- **A busy port.** Whoever can reach the port can hold all 200 connections without a token, and others then wait. A reverse proxy can limit that.
 - It has had no independent security review.
 
 The [threat model](docs/THREAT_MODEL.md) has the architecture, the attackers, and the test for each promise.
@@ -53,7 +54,7 @@ pip install --require-hashes -r requirements.txt && pip install --no-deps .
 controlled-sandbox check
 ```
 
-**Ubuntu 23.10 or later** blocks unprivileged user namespaces, and the check then fails. Allow them for bubblewrap only:
+**Ubuntu 23.10 or later** blocks unprivileged user namespaces, and the check then fails. Allow them for bubblewrap. Any program on the machine can then get one by starting bubblewrap, so this takes back a part of that protection:
 
 ```bash
 sudo cp deploy/bwrap.apparmor /etc/apparmor.d/bwrap
@@ -133,7 +134,7 @@ The allowed modules, commands and limits are in [policy_config.json](controlled_
 
 ### Log
 
-Each run is written down before it starts, and again with its result. If the first entry cannot be written, nothing runs. A start without a result means that the sandbox was stopped in between. The log is in `~/.local/state/controlled-sandbox`, or in `/var/lib/controlled-sandbox` for the service, and only its owner can read it. It is cut into two files of about 10 MB, and older entries are dropped.
+Each run is written down before it starts, with all of its input, and again with its result. If the first entry cannot be written, nothing runs. A start without a result means that the sandbox was stopped in between. The log is in `~/.local/state/controlled-sandbox`, or in `/var/lib/controlled-sandbox` for the service, and only its owner can read it. It is cut into two files of about 50 MB, and older entries are dropped. A user who sends very many runs can push older entries out.
 
 ## Speed
 
@@ -141,21 +142,22 @@ Measured with `python -m benchmarks.load` on a virtual machine with 4 processors
 
 | Clients | Runs per second | Median | 95 % faster than | Refused (429) | With gVisor: runs per second | Median |
 |---|---|---|---|---|---|---|
-| 1 | 27 | 35 ms | 47 ms | 0 | 8 | 131 ms |
-| 2 | 51 | 38 ms | 48 ms | 0 | 13 | 156 ms |
-| 4 | 80 | 49 ms | 65 ms | 0 | 16 | 229 ms |
-| 8 | 80 | 101 ms | 122 ms | 0 | 20 | 427 ms |
-| 16 | 80 | 205 ms | 240 ms | 0 | 21 | 880 ms |
-| 32 | 81 | 416 ms | 463 ms | 0 | 25 | 1711 ms |
-| 64 | 67 | 598 ms | 704 ms | 1962 | 24 | 2160 ms |
+| 1 | 26 | 37 ms | 45 ms | 0 | 9 | 114 ms |
+| 2 | 49 | 39 ms | 56 ms | 0 | 16 | 128 ms |
+| 4 | 87 | 45 ms | 58 ms | 0 | 22 | 185 ms |
+| 8 | 90 | 88 ms | 113 ms | 0 | 23 | 362 ms |
+| 16 | 92 | 178 ms | 204 ms | 0 | 24 | 755 ms |
+| 32 | 94 | 365 ms | 398 ms | 0 | 28 | 1577 ms |
+| 64 | 72 | 560 ms | 655 ms | 1798 | 26 | 1866 ms |
 
-No request failed. With 64 clients, the queue of 32 is full, and the server refuses the rest at once instead of slowing down. It used 47 MB of memory.
+No request failed. With 64 clients, the queue of 32 is full, and the server refuses the rest at once instead of slowing down. It used 48 MB of memory, and each process for the checks about 16 MB more.
 
 ## Test
 
 ```bash
 ./check.sh                            # linter, all tests and coverage
 python -m benchmarks.escape_matrix    # the attacks as a table
+python -m benchmarks.compare_docker   # the same attacks in Docker containers
 ```
 
 Attacks run inside the sandbox without the earlier checks. Where it is safe, the same attack also runs outside as a control, to show that it would work without the sandbox.

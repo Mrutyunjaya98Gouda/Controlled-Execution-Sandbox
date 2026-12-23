@@ -35,7 +35,13 @@ def main() -> None:
         secret = Path(folder) / "secret.txt"
         secret.write_text("x")
         victim = subprocess.Popen(["sleep", "600"])
-        values = {"secret": str(secret), "folder": folder, "port": server.getsockname()[1], "pid": victim.pid}
+        values = {
+            "secret": str(secret),
+            "folder": folder,
+            "port": server.getsockname()[1],
+            "pid": victim.pid,
+            "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+        }
         for attack in ATTACKS:
             code = attack.code.format(**values)
             checked = not engine.execute(code).allowed

@@ -48,11 +48,11 @@ Files = tuple[tuple[str, str], ...]
 # From linux/fcntl.h, because some builds of Python lack them in the fcntl module.
 _F_ADD_SEALS = 1033
 _ALL_SEALS = 0x1 | 0x2 | 0x4 | 0x8  # the seals, the size (both ways) and the content are final
-# Facts about the host that no sandboxed program needs. What remains visible is in the README.
-HIDDEN_IN_PROC = (
-    "cmdline", "config.gz", "interrupts", "iomem", "ioports", "kallsyms", "kcore", "key-users", "keys",
-    "latency_stats", "modules", "sched_debug", "timer_list", "timer_stats", "version_signature",
-)  # fmt: skip
+# All that a program finds in /proc, besides its own process. A list of what to hide would miss
+# what a later kernel or a driver adds.
+VISIBLE_IN_PROC = frozenset(
+    "cpuinfo filesystems loadavg meminfo mounts net self stat thread-self uptime version".split()
+)
 
 
 class SandboxUnavailable(RuntimeError):
@@ -145,6 +145,19 @@ ENVIRONMENT = {"PATH": "/bin", "HOME": "/work", "LANG": "C.UTF-8", "TZ": "UTC"}
 ACCOUNTS = tuple((str(HERE / "sandbox_root" / name), f"/etc/{name}") for name in ("passwd", "group"))
 
 
+def _hide_in_proc() -> list[str]:
+    arguments = []
+    with os.scandir("/proc") as entries:
+        for entry in entries:
+            if entry.name.isdecimal() or entry.name in VISIBLE_IN_PROC:
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                arguments += ["--tmpfs", entry.path, "--remount-ro", entry.path]
+            elif not entry.is_symlink():
+                arguments += ["--ro-bind", "/dev/null", entry.path]
+    return arguments
+
+
 def _bubblewrap_command(
     files: Files, hidden: tuple[str, ...], command: list[str], limits: ResourceLimits, address_space_mb: int,
     info: int, hold: int, seccomp: int,
@@ -152,7 +165,6 @@ def _bubblewrap_command(
     bwrap, prlimit = _tools()
     mounts = [part for outside, inside in files for part in ("--ro-bind", outside, inside)]
     mounts += [part for path in hidden for part in ("--tmpfs", path, "--remount-ro", path)]
-    secret = [f"/proc/{name}" for name in HIDDEN_IN_PROC if os.path.exists(f"/proc/{name}")]
     return [
         prlimit, *_limit_arguments(limits, address_space_mb), bwrap,
         "--unshare-all", "--unshare-user", "--disable-userns",
@@ -162,7 +174,7 @@ def _bubblewrap_command(
         "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv",
         *(part for name, value in ENVIRONMENT.items() for part in ("--setenv", name, value)),
         *mounts,
-        "--proc", "/proc", *(part for path in secret for part in ("--ro-bind", "/dev/null", path)),
+        "--proc", "/proc", *_hide_in_proc(),
         "--dev", "/dev", "--remount-ro", "/dev",
         *_scratch_arguments(limits), "--chdir", "/work",
         "--remount-ro", "/",

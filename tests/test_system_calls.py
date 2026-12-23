@@ -86,6 +86,7 @@ def test_arguments_of_ioctl_and_fcntl(machine):
         assert ask("ioctl", request | 0x5401 << 32) == EPERM  # the kernel ignores the upper half
     assert ask("ioctl", 0x5401 | 1 << 32) == ALLOW
     assert ask("fcntl", 1031) == ask("fcntl", 1031 | 1 << 32) == EPERM
+    assert ask("fcntl", 6) == ask("fcntl", 37) == EPERM
     assert ask("fcntl", 1) == ask("fcntl", 1032) == ALLOW
 
 

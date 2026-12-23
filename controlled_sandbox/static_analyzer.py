@@ -164,21 +164,6 @@ class StaticAnalyzer:
         "chr(", "ord(", "bytearray", "bytes.fromhex",
     ]
 
-    def __init__(self):
-        self._scan_count = 0
-        self._block_count = 0
-
-    @property
-    def stats(self) -> dict:
-        return {
-            "total_scans": self._scan_count,
-            "total_blocked": self._block_count,
-            "block_rate": (
-                f"{(self._block_count / self._scan_count * 100):.1f}%"
-                if self._scan_count > 0 else "N/A"
-            ),
-        }
-
     def analyze(self, code: str, mode: str = "exec") -> SecurityReport:
         """
         Perform static security analysis on Python code.
@@ -190,7 +175,6 @@ class StaticAnalyzer:
         Returns:
             SecurityReport with all findings.
         """
-        self._scan_count += 1
         report = SecurityReport()
 
         try:
@@ -222,7 +206,6 @@ class StaticAnalyzer:
                 if f.severity in (Severity.CRITICAL, Severity.BLOCKED)
             )
             report.summary = f"UNSAFE: {critical_count} critical finding(s) detected"
-            self._block_count += 1
 
         return report
 

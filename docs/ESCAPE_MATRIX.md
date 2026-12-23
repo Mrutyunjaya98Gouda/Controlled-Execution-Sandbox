@@ -38,6 +38,8 @@ Measured on Linux 6.18.44-fc-v5705, x86_64, Python 3.13.18.
 | Use up the host's asynchronous I/O | stopped | stopped |
 | Use up the user's file watchers | stopped | stopped |
 | Read the options that the host was started with | stopped | stopped |
+| Read the number that identifies the host until it restarts | stopped | stopped |
+| Watch the disks of the host | stopped | stopped |
 | Read what only the host's root may read | stopped | stopped |
 | Raise its own limits | passed | stopped |
 
@@ -53,5 +55,5 @@ These reach a blocked module without naming it, so the checks let them run.
 
 ## Cost
 
-Starting Python takes 12 ms (median of 30). In the sandbox it takes 19 ms.
-In gVisor it takes 88 ms.
+Starting Python takes 9 ms (median of 30). In the sandbox it takes 19 ms.
+In gVisor it takes 78 ms.

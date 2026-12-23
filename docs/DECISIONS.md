@@ -2,6 +2,11 @@
 
 | Decision | Reason |
 |---|---|
+| The checks before the run work in a process of their own, with 2 seconds of processor time and 512 MB | A regular expression or Python's parser cannot be interrupted from a thread, and nothing else in the server runs meanwhile. In December 2026, one request of 120 characters stopped it for good. The process stays for the next input, so this costs less than a millisecond |
+| That process is not inside bubblewrap | It would need a new sandbox for each input, which doubles the time of a run. The process answers in JSON, and nothing that it says can weaken the isolation |
+| `/proc` shows a list of allowed entries | The earlier list of hidden entries had missed the boot ID, disks, network locks and more. A driver or a later kernel adds others |
+| No locks on files, not even in `/work` | A lock needs only the right to read. Libraries are shared with the host, so a lock could block a program there, or carry signals between runs. A single process has nobody to lock out. SQLite needs locks for a database in a file |
+| The log keeps all input that runs, and twice 50 MB | It kept 500 characters, so a long harmless beginning hid the rest |
 | `/work` and `/tmp` are read-only unless the policy allows files | Empty files are free for the size limit of a directory in memory, but each takes about 1 KB from the kernel. One run could take 1.5 GB |
 | With files allowed, the supervisor counts them from outside and stops the run at 1000 | bubblewrap 0.9 has no option for a number of files, and control groups are not available everywhere. The count is checked every 20 ms, so a run can briefly exceed it |
 | Root starts programs as `nobody`, and the run is refused if that fails | A user namespace alone leaves the program as root outside, and files in `/proc` that belong to root then open |

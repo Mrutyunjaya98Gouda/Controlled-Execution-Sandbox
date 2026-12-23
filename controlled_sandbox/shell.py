@@ -60,7 +60,7 @@ def c(text: str, color: str) -> str:
 
 
 # Control characters, characters that change the reading direction, and half pairs.
-_UNPRINTABLE = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
+_UNPRINTABLE = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 def plain(text: str) -> str:
@@ -276,10 +276,6 @@ class SandboxCLI:
         audit = stats.get("audit", {})
         print(f"\n  {Colors.GREEN}✓ Allowed:{Colors.RESET}  {audit.get('total_allowed', 0)}")
         print(f"  {Colors.RED}✗ Blocked:{Colors.RESET}  {audit.get('total_blocked', 0)}")
-
-        analyzer = stats.get("analyzer", {})
-        print(f"\n  {Colors.BOLD}Static Analysis:{Colors.RESET}")
-        print(f"    Scans: {analyzer.get('total_scans', 0)}, Block rate: {analyzer.get('block_rate', 'N/A')}")
 
         resources = stats.get("resources", {})
         print(f"\n  {Colors.BOLD}Resources:{Colors.RESET}")

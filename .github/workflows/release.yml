@@ -1,9 +1,9 @@
-# Runs when a tag such as v2.0.0 is pushed. The result is a draft, which a person publishes.
+# A person starts it on master with "Run workflow". The result is a draft for the version in
+# controlled_sandbox/__init__.py. GitHub makes the tag when a person publishes the draft.
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,8 +28,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - name: The tag must be the version of the package
-        run: grep -qx "__version__ = \"${GITHUB_REF_NAME#v}\"" controlled_sandbox/__init__.py
+      - name: Only a new version, and only from master
+        run: |
+          [[ $GITHUB_REF == refs/heads/master ]] || { echo "::error::Run this on master"; exit 1; }
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' controlled_sandbox/__init__.py)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::No version"; exit 1; }
+          if gh release view "v$version" >/dev/null 2>&1; then echo "::error::v$version exists"; exit 1; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
       # The file that the tests of this run have built.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -46,6 +54,6 @@ jobs:
       - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
         with:
           subject-checksums: release/SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Controlled Execution Sandbox ${GITHUB_REF_NAME#v}" --notes-file CHANGELOG.md release/*
+      - run: gh release create "v$VERSION" --draft --prerelease --target "$GITHUB_SHA" --title "Controlled Execution Sandbox $VERSION" --notes-file CHANGELOG.md release/*
         env:
           GH_TOKEN: ${{ github.token }}

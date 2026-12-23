@@ -59,28 +59,17 @@ class SecurityPolicy:
         "shell": ("allowed_commands", "blocked_commands", "blocked_operators"),
     }
 
-    def __init__(self, config_path: Optional[str] = None):
+    def __init__(self, config_path: Optional[str] = None, config: Optional[dict] = None):
+        """Read the policy from a file, or take one that was read before."""
         self.config_path = config_path or self.DEFAULT_CONFIG_PATH
-        self.config = self._load_config()
-        self._eval_count = 0
-        self._block_count = 0
+        self.config = self._load_config(config)
 
-    @property
-    def stats(self) -> dict:
-        return {
-            "total_evaluations": self._eval_count,
-            "total_blocked": self._block_count,
-            "block_rate": (
-                f"{(self._block_count / self._eval_count * 100):.1f}%"
-                if self._eval_count > 0 else "N/A"
-            ),
-        }
-
-    def _load_config(self) -> dict:
+    def _load_config(self, config: Optional[dict]) -> dict:
         """Load the policy. A mistake in it must not quietly give looser rules or limits."""
         try:
-            with open(self.config_path, encoding="utf-8") as f:
-                config = json.load(f)
+            if config is None:
+                with open(self.config_path, encoding="utf-8") as f:
+                    config = json.load(f)
             for section in ("resource_limits", "load_limits"):
                 if not isinstance(config[section], dict):
                     raise ValueError(f"{section} must be an object with names and values")
@@ -120,12 +109,10 @@ class SecurityPolicy:
 
     def evaluate_python(self, code: str, static_report: SecurityReport) -> PolicyVerdict:
         """Evaluate Python code against the policy."""
-        self._eval_count += 1
         matched_rules = []
 
         # Check if static analysis already found critical issues
         if not static_report.is_safe:
-            self._block_count += 1
             critical_findings = [
                 f.description for f in static_report.findings
                 if f.severity in (Severity.CRITICAL, Severity.BLOCKED)
@@ -140,7 +127,6 @@ class SecurityPolicy:
         # Check dangerous patterns
         pattern_verdict = self._check_dangerous_patterns(code)
         if not pattern_verdict.allowed:
-            self._block_count += 1
             return pattern_verdict
 
         return PolicyVerdict(
@@ -152,14 +138,12 @@ class SecurityPolicy:
 
     def evaluate_shell(self, command: str) -> PolicyVerdict:
         """Evaluate a shell command against the policy."""
-        self._eval_count += 1
         shell_config = self.config.get("shell", {})
 
         # Extract the base command
         try:
             parts = shlex.split(command)
         except ValueError as e:
-            self._block_count += 1
             return PolicyVerdict(
                 allowed=False,
                 severity=Severity.BLOCKED,
@@ -167,7 +151,6 @@ class SecurityPolicy:
                 matched_rules=["UNPARSABLE_COMMAND"],
             )
         if not parts:
-            self._block_count += 1
             return PolicyVerdict(
                 allowed=False,
                 severity=Severity.BLOCKED,
@@ -181,7 +164,6 @@ class SecurityPolicy:
         blocked_ops = shell_config.get("blocked_operators", [])
         found_ops = [op for op in blocked_ops if op in command]
         if found_ops:
-            self._block_count += 1
             return PolicyVerdict(
                 allowed=False,
                 severity=Severity.BLOCKED,
@@ -192,7 +174,6 @@ class SecurityPolicy:
         # Check blocked commands
         blocked_cmds = shell_config.get("blocked_commands", [])
         if base_cmd in blocked_cmds:
-            self._block_count += 1
             return PolicyVerdict(
                 allowed=False,
                 severity=Severity.BLOCKED,
@@ -203,7 +184,6 @@ class SecurityPolicy:
         # Check allowed commands
         allowed_cmds = shell_config.get("allowed_commands", [])
         if base_cmd not in allowed_cmds:
-            self._block_count += 1
             return PolicyVerdict(
                 allowed=False,
                 severity=Severity.BLOCKED,
@@ -214,7 +194,6 @@ class SecurityPolicy:
         # Check dangerous patterns
         pattern_verdict = self._check_dangerous_patterns(command)
         if not pattern_verdict.allowed:
-            self._block_count += 1
             return pattern_verdict
 
         return PolicyVerdict(
