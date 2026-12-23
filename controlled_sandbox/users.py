@@ -119,12 +119,16 @@ def _write(path: Path, entries: dict) -> None:
             json.dump(entries, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
+        # The service may run as another user than the one who edits the file. So a file keeps its
+        # owner and mode, and one that root creates can be read by the group of its folder.
         if path.exists():
-            # The service may run as another user than the one who edits the file.
             old = path.stat()
             os.chmod(temporary, old.st_mode & 0o777)
             if os.geteuid() == 0:
                 os.chown(temporary, old.st_uid, old.st_gid)
+        elif os.geteuid() == 0:
+            os.chmod(temporary, 0o640)
+            os.chown(temporary, 0, path.parent.stat().st_gid)
         os.replace(temporary, path)
     except BaseException:
         os.unlink(temporary)

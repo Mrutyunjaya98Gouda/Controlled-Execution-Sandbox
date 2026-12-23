@@ -20,3 +20,10 @@ sandbox_workspace/
 
 # OS
 .DS_Store
+
+# Build
+build/
+dist/
+*.egg-info/
+.hypothesis/
+.coverage*

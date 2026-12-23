@@ -5,7 +5,7 @@ from collections import Counter
 
 import pytest
 
-from scheduler import ClientGone, LoadLimits, Refused, Scheduler
+from controlled_sandbox.scheduler import ClientGone, LoadLimits, Refused, Scheduler
 
 
 class Request(threading.Thread):

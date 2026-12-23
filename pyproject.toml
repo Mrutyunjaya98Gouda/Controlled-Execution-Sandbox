@@ -1,3 +1,37 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "controlled-execution-sandbox"
+description = "Runs Python snippets and simple commands that you do not trust, isolated from the host"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["flask>=3.0", "waitress>=3.0.2"]
+dynamic = ["version"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+]
+
+[project.urls]
+Source = "https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox"
+
+[project.scripts]
+controlled-sandbox = "controlled_sandbox.cli:main"
+
+[tool.setuptools]
+packages = ["controlled_sandbox"]
+
+[tool.setuptools.dynamic]
+version = { attr = "controlled_sandbox.__version__" }
+
+[tool.setuptools.package-data]
+controlled_sandbox = ["policy_config.json", "sandbox_root/*", "static/*", "templates/*"]
+
 [tool.ruff]
 line-length = 110
 target-version = "py311"

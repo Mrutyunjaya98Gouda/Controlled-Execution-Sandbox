@@ -29,9 +29,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-import seccomp_filter
-from control_groups import ControlGroups, ControlGroupsUnavailable, RunGroup
-from resource_monitor import ResourceLimits, ResourceUsage
+from controlled_sandbox import seccomp_filter
+from controlled_sandbox.control_groups import ControlGroups, ControlGroupsUnavailable, RunGroup
+from controlled_sandbox.resource_monitor import ResourceLimits, ResourceUsage
 
 HERE = Path(__file__).resolve().parent
 SYSTEM_PATH = "/usr/bin:/bin"

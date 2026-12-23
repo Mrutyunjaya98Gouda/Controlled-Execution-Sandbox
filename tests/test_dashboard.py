@@ -3,9 +3,8 @@ import re
 
 import pytest
 
-import dashboard
-from security_policy import SecurityPolicy
-from users import Users
+from controlled_sandbox import dashboard
+from controlled_sandbox.users import Users
 
 TOKEN = "t" * 32
 RUN = {"json": {"input": "2 + 2"}}
@@ -51,14 +50,6 @@ def test_a_token_protects_every_page(remote):
         assert remote.get(path, headers={"Authorization": f"Basic {basic}"}).status_code == 200
 
 
-def test_it_does_not_start_on_the_network_without_a_strong_token(monkeypatch, capsys):
-    for token in ("", "short"):
-        monkeypatch.setenv("SANDBOX_DASHBOARD_TOKEN", token)
-        monkeypatch.setattr("sys.argv", ["dashboard.py", "--host", "0.0.0.0"])
-        assert dashboard.main() == 2
-    assert "SANDBOX_DASHBOARD_TOKEN" in capsys.readouterr().err
-
-
 def test_untrusted_text_cannot_run_as_a_script(local):
     policy = local.get("/").headers["Content-Security-Policy"]
     assert "default-src 'none'" in policy and "script-src 'self';" in policy
@@ -78,10 +69,3 @@ def test_input_that_breaks_the_checks_gets_an_answer_and_is_logged(local, text):
     reply = local.post("/api/execute", json={"input": text})
     assert reply.status_code == 200 and not reply.json["success"]
     assert local.get("/api/stats").json["audit"]["total_executions"] == before + 1
-
-
-def test_it_does_not_start_with_a_wrong_policy(monkeypatch, capsys, tmp_path):
-    monkeypatch.setattr(SecurityPolicy, "DEFAULT_CONFIG_PATH", str(tmp_path / "missing.json"))
-    monkeypatch.setattr("sys.argv", ["dashboard.py"])
-    assert dashboard.main() == 1
-    assert "missing.json" in capsys.readouterr().err

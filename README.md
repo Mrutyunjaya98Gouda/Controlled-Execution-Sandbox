@@ -11,7 +11,7 @@ input -> parser -> analyzer -> policy -> path rules -> isolated run -> audit log
          '-------- reject early, explain why --------'  '- the boundary -'
 ```
 
-**The boundary is the isolated run** ([isolation.py](isolation.py)). Every run gets its own sandbox, made with [bubblewrap](https://github.com/containers/bubblewrap):
+**The boundary is the isolated run** ([isolation.py](controlled_sandbox/isolation.py)). Every run gets its own sandbox, made with [bubblewrap](https://github.com/containers/bubblewrap):
 
 | Resource | Inside the sandbox |
 |---|---|
@@ -32,7 +32,7 @@ The checks before the run catch mistakes and give clear messages. **They are not
 - **Bugs in the Linux kernel.** The sandbox shares the host's kernel. For code from strangers on the internet, use a virtual machine or [gVisor](https://gvisor.dev) as well.
 - **Side channels**, such as measuring the processor's caches.
 - **Heavy use without control groups.** The dashboard limits how many runs happen at a time, but the memory that the kernel uses for them, such as pipes and page tables, is then not counted.
-- **Other users of the same machine.** Everyone who can log in to it can open the dashboard, unless you use tokens.
+- **Other users of the same machine.** With `--no-token`, everyone who can log in to it can use the dashboard.
 - **Facts about the host.** A program can see the kernel version, the processor, the size and use of the memory, the uptime, and the path and disk of the files that make up its root.
 - It has had no independent security review.
 
@@ -41,24 +41,18 @@ The checks before the run catch mistakes and give clear messages. **They are not
 You need Linux on x86_64 or ARM64, Python 3.11 or later, and bubblewrap 0.8 or later.
 
 ```bash
-sudo apt install bubblewrap python3-venv
+sudo apt install git bubblewrap python3-venv
+git clone https://github.com/Mrutyunjaya98Gouda/Controlled-Execution-Sandbox
+cd Controlled-Execution-Sandbox
 python3 -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt
-python main.py          # command line
-python dashboard.py     # http://127.0.0.1:5000
+pip install --require-hashes -r requirements.txt && pip install --no-deps .
+controlled-sandbox check
 ```
 
-**Ubuntu 23.10 or later** blocks unprivileged user namespaces, and the self-test then fails. Allow them for bubblewrap only:
+**Ubuntu 23.10 or later** blocks unprivileged user namespaces, and the check then fails. Allow them for bubblewrap only:
 
 ```bash
-sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
-abi <abi/4.0>,
-include <tunables/global>
-profile bwrap /usr/bin/bwrap flags=(unconfined) {
-  userns,
-  include if exists <local/bwrap>
-}
-PROFILE
+sudo cp deploy/bwrap.apparmor /etc/apparmor.d/bwrap
 sudo systemctl reload apparmor
 ```
 
@@ -66,61 +60,71 @@ sudo systemctl reload apparmor
 
 ## Use
 
+```bash
+controlled-sandbox run "2 + 2"
+controlled-sandbox run '!seq 3'
+echo 'print("hello")' | controlled-sandbox run -      # --json prints all details
+controlled-sandbox                                    # a prompt. /help shows its commands
+controlled-sandbox serve                              # the dashboard on http://127.0.0.1:5000
 ```
-sandbox:~$ 2 + 2
-sandbox:~$ import math; print(math.sqrt(16))
-sandbox:~$ !seq 3
-sandbox:~$ import os; os.system("ls")     # refused, with the reason
-sandbox:~$ /help
-```
+
+`run` ends with status 0, or with 1 if the input failed or was refused, and 2 if the sandbox does not work.
+
+### Dashboard and API
+
+`serve` prints a token, which browsers ask for as a password, with any user name.
 
 ```bash
-curl -s http://127.0.0.1:5000/api/execute -H 'Content-Type: application/json' -d '{"input": "2 + 2"}'
+curl -s -u "x:$TOKEN" http://127.0.0.1:5000/api/execute -H 'Content-Type: application/json' -d '{"input": "2 + 2"}'
 ```
 
-The reply has the output, the measured CPU time and peak memory, and the reason if something was refused or stopped. Peak memory is sampled every 20 ms and is empty for a run that ends sooner.
+The reply has the output, the measured CPU time and peak memory, and the reason if something was refused or stopped. Peak memory can be empty for a run of a few milliseconds.
 
-**The dashboard listens on this machine only.** For any other address it needs a token, which browsers ask for as a password:
+To keep a token, set `SANDBOX_DASHBOARD_TOKEN` to at least 32 characters. For several people, give each one a token. Only hashes are kept in the file. Users see their own entries, and administrators see all of them. A change to the file counts at once.
 
 ```bash
-export SANDBOX_DASHBOARD_TOKEN=$(openssl rand -hex 32)
-python dashboard.py --host 0.0.0.0
+controlled-sandbox user add alice --users users.json     # prints the token once
+controlled-sandbox user add boss --admin --users users.json
+controlled-sandbox user remove alice --users users.json
+controlled-sandbox serve --users users.json
 ```
 
-For several people, give each one a token. Only hashes are kept in the file. Users see their own entries, and administrators see all of them. A change to the file counts at once.
+The dashboard listens on this machine only, unless you give `--host`. It has no TLS, so put it behind a reverse proxy, and never offer it to the public internet.
+
+**When many runs arrive**, four run at the same time, at most two of them for one user, and the others wait for up to 30 seconds. A free place goes to the user with the fewest runs in progress. If 32 are waiting, or 8 of the same user, the reply is error 429.
+
+### Service
 
 ```bash
-python dashboard.py --users users.json --add-user alice           # prints the token once
-python dashboard.py --users users.json --add-user boss --admin
-python dashboard.py --users users.json --remove-user alice
-python dashboard.py --users users.json --host 0.0.0.0
+sudo deploy/install.sh             # install and start, or upgrade. Prints the first token
+sudo deploy/install.sh --remove    # --purge also deletes users, policy and log
 ```
 
-**When many runs arrive**, four run at the same time, at most two of them for one user, and the others wait for up to 30 seconds. A free place goes to the user with the fewest runs in progress. If 32 are waiting, or 8 of the same user, the reply is error 429. These numbers are under `load_limits` in the policy.
-
-It uses Flask's built-in server without TLS. Put it behind a reverse proxy, and never offer it to the public internet.
+This installs a systemd unit with few rights and with [control groups](#limits-for-all-runs-together). If a new version does not start, the script goes back to the old one. `/health` tests the sandbox and the log, and needs no token. Messages are JSON lines in the journal: `journalctl -u controlled-sandbox -o cat`. For a backup, copy `/etc/controlled-sandbox` and `/var/lib/controlled-sandbox`.
 
 ### Limits for all runs together
 
-The kernel's control groups (cgroup v2) limit all memory of a run, including what the kernel uses for it, and what all runs use together. Linux allows this only in a group that was delegated to the program, which systemd does on request:
+The kernel's control groups (cgroup v2) limit all memory of a run, including what the kernel uses for it, and what all runs use together. Linux allows this only in a group that was delegated to the program. The service has one. Elsewhere, systemd delegates one on request:
 
 ```bash
-systemd-run --user --scope -p Delegate=yes python dashboard.py --require-control-groups
+systemd-run --user --scope -p Delegate=yes controlled-sandbox --require-control-groups serve
 ```
 
-Without a delegated group, the dashboard starts with a message that says so, and `/policy` in the command line shows it. With `--require-control-groups` it does not start.
+`controlled-sandbox check` shows whether this limit works. Without it, the sandbox runs and says so. With `--require-control-groups` it does not start.
 
 ### Policy
 
-Change the allowed modules, commands and limits in [policy_config.json](policy_config.json). Raise `max_file_size_bytes` to let programs write to `/work` and `/tmp`. A policy with a mistake in it is refused, and nothing runs.
+The allowed modules, commands and limits are in [policy_config.json](controlled_sandbox/policy_config.json). Change a copy and use it with `controlled-sandbox --policy FILE`. The service uses `/etc/controlled-sandbox/policy.json`. Raise `max_file_size_bytes` to let programs write to `/work` and `/tmp`. A policy with a mistake in it is refused, and nothing runs.
 
-What was typed, and the result, is kept in `logs/`, which only you can read. The log is cut into two files of about 10 MB, and older entries are dropped.
+### Log
+
+Each run is written down before it starts, and again with its result. If the first entry cannot be written, nothing runs. A start without a result means that the sandbox was stopped in between. The log is in `~/.local/state/controlled-sandbox`, or in `/var/lib/controlled-sandbox` for the service, and only its owner can read it. It is cut into two files of about 10 MB, and older entries are dropped.
 
 ## Test
 
 ```bash
-pip install -r requirements-dev.txt
-pytest
+pip install --require-hashes -r requirements-dev.txt
+pytest -n 4
 systemd-run --user --scope -p Delegate=yes python -m pytest   # with the tests of control groups
 python -m benchmarks.escape_matrix
 ```

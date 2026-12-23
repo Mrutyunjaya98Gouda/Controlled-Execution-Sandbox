@@ -15,9 +15,9 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Optional
 
-from resource_monitor import ResourceLimits
-from scheduler import LoadLimits
-from static_analyzer import SecurityReport, Severity
+from controlled_sandbox.resource_monitor import ResourceLimits
+from controlled_sandbox.scheduler import LoadLimits
+from controlled_sandbox.static_analyzer import SecurityReport, Severity
 
 
 class PolicyError(ValueError):

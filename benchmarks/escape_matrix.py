@@ -12,10 +12,10 @@ import tempfile
 import time
 from pathlib import Path
 
-from attacks import ATTACKS, DISGUISED
-from isolation import run_unrestricted_python
-from resource_monitor import ResourceLimits
-from sandbox_engine import SandboxEngine
+from benchmarks.attacks import ATTACKS, DISGUISED
+from controlled_sandbox.isolation import run_unrestricted_python
+from controlled_sandbox.resource_monitor import ResourceLimits
+from controlled_sandbox.sandbox_engine import SandboxEngine
 
 ROOMY = ResourceLimits(max_memory_mb=400)
 

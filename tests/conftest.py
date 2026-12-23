@@ -5,6 +5,12 @@ import subprocess
 import pytest
 
 
+@pytest.fixture(scope="session", autouse=True)
+def own_log_folder(tmp_path_factory):
+    """Tests must not write into the log of the person who runs them."""
+    os.environ["XDG_STATE_HOME"] = str(tmp_path_factory.mktemp("state"))
+
+
 @pytest.fixture(scope="session")
 def host(tmp_path_factory):
     """Things on the host that an attack may try to reach."""

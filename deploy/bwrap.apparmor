@@ -1,0 +1,7 @@
+# Lets bubblewrap, and nothing else, create user namespaces on Ubuntu 23.10 or later.
+abi <abi/4.0>,
+include <tunables/global>
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}

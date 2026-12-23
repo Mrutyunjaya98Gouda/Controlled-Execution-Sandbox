@@ -10,12 +10,12 @@ Run: python -m pytest
 import os
 import unittest
 
-from filesystem_guard import FilesystemGuard
-from input_parser import InputParser, InputType
-from resource_monitor import ResourceLimits, ResourceMonitor
-from sandbox_engine import SandboxEngine
-from security_policy import SecurityPolicy
-from static_analyzer import StaticAnalyzer
+from controlled_sandbox.filesystem_guard import FilesystemGuard
+from controlled_sandbox.input_parser import InputParser, InputType
+from controlled_sandbox.resource_monitor import ResourceLimits, ResourceMonitor
+from controlled_sandbox.sandbox_engine import SandboxEngine
+from controlled_sandbox.security_policy import SecurityPolicy
+from controlled_sandbox.static_analyzer import StaticAnalyzer
 
 
 class TestInputParser(unittest.TestCase):
