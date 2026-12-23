@@ -129,3 +129,18 @@ def test_a_refused_input_takes_little_room(tmp_path):
     assert not engine.execute("import os." + "a" * 9900).allowed
     assert len(json.dumps(engine.audit.get_session_logs())) < 3000
     assert len(json.dumps(engine.audit.get_violations_summary())) < 1000
+
+
+def test_health_notices_checks_that_do_not_work(tmp_path, monkeypatch):
+    engine = SandboxEngine(log_dir=str(tmp_path))
+    assert engine.check() is None
+    engine.checker._idle.pop().communicate()
+    monkeypatch.setattr(checks.sys, "executable", "/bin/false")
+    assert engine.check().startswith("The checks do not work")
+    assert not engine.execute("print('ran')").allowed
+
+
+def test_a_failure_without_a_message_is_explained(tmp_path):
+    engine = SandboxEngine(log_dir=str(tmp_path))
+    result = engine.execute("!false")
+    assert result.allowed and not result.success and result.error == "The program ended with status 1"
