@@ -61,8 +61,8 @@ def test_untrusted_text_cannot_run_as_a_script(local):
 
 @pytest.mark.parametrize(
     "text",
-    ["-" * 9000 + "1", "a" + ".b" * 4900, "'\ud800'", "!echo \ud800"],
-    ids=["minus", "attributes", "half a pair", "half a pair in a command"],
+    ["-" * 9000 + "1", "a" + ".b" * 4900, "'\ud800'", "!echo \ud800", "f'{x:\\u12}'"],
+    ids=["minus", "attributes", "half a pair", "half a pair in a command", "broken escape"],
 )
 def test_input_that_breaks_the_checks_gets_an_answer_and_is_logged(local, text):
     before = local.get("/api/stats").json["audit"]["total_executions"]

@@ -18,6 +18,10 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
+# Some broken texts make Python's parser raise something else than SyntaxError. For example,
+# f'{x:\u1}' is a ValueError, and Python 3.11 has an internal error for some long format texts.
+INVALID = (SyntaxError, ValueError, SystemError)
+
 
 class InputType(Enum):
     """Classification of user input types."""
@@ -173,7 +177,7 @@ class InputParser:
             metadata["ast_type"] = "expression"
             metadata["ast_node_count"] = self._count_ast_nodes(tree)
             return InputType.PYTHON_EXPRESSION, metadata
-        except SyntaxError:
+        except INVALID:
             pass
 
         # Try parsing as Python statements
@@ -183,7 +187,7 @@ class InputParser:
             metadata["ast_node_count"] = self._count_ast_nodes(tree)
             metadata["statement_count"] = len(tree.body)
             return InputType.PYTHON_SCRIPT, metadata
-        except SyntaxError:
+        except INVALID:
             pass
 
         # Unclassifiable
@@ -210,8 +214,8 @@ class InputParser:
             try:
                 ast.parse(text, mode=mode)
                 return True, None
-            except SyntaxError as e:
-                return False, f"Python syntax error: {e.msg} (line {e.lineno})"
+            except INVALID as e:
+                return False, f"Python syntax error: {e}"
 
         return False, "Validation not implemented for this input type"
 

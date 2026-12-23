@@ -10,6 +10,8 @@ Run: python -m pytest
 import os
 import unittest
 
+import pytest
+
 from controlled_sandbox.filesystem_guard import FilesystemGuard
 from controlled_sandbox.input_parser import InputParser, InputType
 from controlled_sandbox.resource_monitor import ResourceLimits, ResourceMonitor
@@ -416,3 +418,14 @@ class TestResourceLimitExecution(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertLessEqual(len(result.output), 10240)
         self.assertIn("RESOURCE_LIMIT", result.violations[0])
+
+
+@pytest.mark.parametrize("error", [ValueError, SystemError])
+def test_an_unusual_error_of_the_parser_is_a_refusal(error, monkeypatch, tmp_path):
+    def fail(*args, **kwargs):
+        raise error("internal")
+
+    engine = SandboxEngine(log_dir=str(tmp_path))
+    monkeypatch.setattr("controlled_sandbox.input_parser.ast.parse", fail)
+    assert not engine.execute("1").allowed
+    assert engine.audit.get_all_logs()[-1]["event_type"] == "BLOCK"
