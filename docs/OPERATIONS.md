@@ -44,6 +44,7 @@ Start with `controlled-sandbox check`. It runs a program in the sandbox and says
 | `The control group ... is shared with other programs` or `was not delegated` | Start it with `systemd-run --user --scope -p Delegate=yes`, or use the service. Without `--require-control-groups`, it runs with the limits for each process only |
 | `runsc of gVisor is not in ...` | `sudo deploy/install-gvisor.sh` |
 | `Nothing was executed, because it could not be logged` | The disk is full, or the folder of the log cannot be written |
+| `The checks took longer than 2 seconds` | The input keeps a check busy. If ordinary input does this, look for a slow regular expression in your `dangerous_patterns` |
 | `Too many` or error 429 | More requests than the queue holds. Try again after the seconds in `Retry-After`, or raise `load_limits` |
 | A program ends with `MemoryError` at once | `max_memory_mb` counts address space. Python alone needs about 35 MB of it |
 | `Operation not permitted` from a program that is allowed | It uses a system call that is not on the list. See [the decision](DECISIONS.md) |

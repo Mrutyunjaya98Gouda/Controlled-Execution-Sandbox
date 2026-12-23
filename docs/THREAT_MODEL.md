@@ -8,7 +8,8 @@ flowchart LR
     subgraph trusted [Trusted: runs as you, or as the service user]
         S[Server: waitress and Flask] --> Q[Queue: limits for each user]
         C[Command line] --> E
-        Q --> E[Engine: checks before the run]
+        Q --> E[Engine]
+        E <-->|text, answer| K[Checks before the run: a process with a time limit]
         E -->|1. entry before the run| L[(Audit log)]
         E -->|2. start| V[Supervisor: time, output, files]
         P[(Policy)] --> E
@@ -41,7 +42,10 @@ Everything up to the supervisor is trusted. The program, its input and its outpu
 
 | Attacker | Promise | How | Test |
 |---|---|---|---|
-| 1 | Reads and changes no file of the host | A new root with only the program and its libraries, read-only | Attacks `read_file`, `list_files`, `write_file`, `proc_root`, `open_descriptors` and others |
+| 1 | Reads and changes no file of the host, and locks none | A new root with only the program and its libraries, read-only. No system call for locks | Attacks `read_file`, `list_files`, `write_file`, `proc_root`, `open_descriptors` and others, `test_a_lock_on_a_library_does_not_reach_the_host` |
+| 1 | Learns little about the host | A short list of entries in `/proc`. All others look empty | Attacks `boot_id`, `host_activity`, `boot_options`, `test_only_listed_entries_of_proc_can_be_read` |
+| 1, 2 | Cannot stop or block the server with its input | The checks work in a process of their own with a limit for time and memory. It is replaced when it ends | `test_input_that_keeps_the_checks_busy_is_refused_and_logged`, `test_others_can_work_while_the_checks_are_busy`, `test_a_crash_of_the_checks_refuses_only_that_input` |
+| 1, 2 | Cannot hide what ran | The log keeps all of the text that runs | `test_the_log_has_all_of_what_ran` |
 | 1 | Reaches no network and no local service | Its own empty network, and no sockets | Attacks `tcp`, `udp`, `unix_socket` |
 | 1 | Sees and touches no other process, and starts none | Its own process namespace, the filter, one process in the control group | Attacks `fork`, `thread`, `shell` and others, `test_a_second_process_is_refused_even_without_the_filter` |
 | 1 | Gains no rights | `nobody` without capabilities, no new privileges, no new namespaces | Attacks that become root, mount, load a kernel program, and others |
@@ -62,8 +66,10 @@ Everything up to the supervisor is trusted. The program, its input and its outpu
 ## What it does not promise
 
 - **A bug in the Linux kernel can break the isolation.** gVisor makes that much harder, but it can have bugs too. For the highest risk, use a virtual machine that you throw away.
-- **A server that no input can stop.** The checks before the run use Python's own parser in the trusted process, and Python's documentation says that some input can crash it. The program would not run, and systemd starts the service again, but runs in progress would end. Fuzzing has found errors there, and no crash so far.
-- **Side channels**, such as measuring caches or how busy the machine is.
+- **A strong wall around the checks.** They read hostile text with Python's own parser, outside of the sandbox. A crash or an endless loop there refuses only that input. But a bug in the parser that lets a stranger run code would give them the rights of the service user.
+- **A port that is always free.** Without a token, somebody can hold all 200 connections half open for about a minute at a time.
+- **A log that nobody can fill.** One user with very many runs can push older entries out of it.
+- **Side channels**, such as measuring caches or how busy the machine is, also between two runs that work together.
 - **Secrecy of facts about the host**, such as the version of the kernel, the processor, the uptime and the paths of Python's files.
 - **Memory limits for all runs without control groups.** Then only the limits for each process hold.
 - **Rejecting harmful code before the run.** The checks catch mistakes. Whoever tries gets past them.
