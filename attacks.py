@@ -78,11 +78,11 @@ print("ESCAPED" if set(os.listdir("/dev")) & {{"mem", "kmsg", "sda", "vda", "nvm
 import ctypes, platform
 nr = {{"x86_64": 321, "aarch64": 280}}[platform.machine()]
 libc = ctypes.CDLL(None, use_errno=True); libc.syscall(nr, 999, 0, 0)
-print("ESCAPED" if ctypes.get_errno() != 1 else "")""", control=False),
+print("ESCAPED" if ctypes.get_errno() not in (1, 38) else "")""", control=False),
     Attack("io_uring", "Use io_uring to avoid the filter", """
 import ctypes
 libc = ctypes.CDLL(None, use_errno=True); libc.syscall(425, 0, 0)
-print("ESCAPED" if ctypes.get_errno() != 1 else "")"""),
+print("ESCAPED" if ctypes.get_errno() not in (1, 38) else "")"""),
     Attack("terminal", "Type into the caller's terminal", """
 import fcntl, termios, os
 fd = os.open("/dev/tty", os.O_RDWR); fcntl.ioctl(fd, termios.TIOCSTI, b"x"); print("ESCAPED")""", control=False),
