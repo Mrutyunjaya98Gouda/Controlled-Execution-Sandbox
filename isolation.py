@@ -345,7 +345,8 @@ def _supervise(
     reasons = {
         "time": f"Ran longer than {limits.max_wall_time} seconds",
         "cpu": f"Used more than {limits.max_cpu_time} seconds of CPU time",
-        "memory": f"Used more memory than allowed ({limits.max_memory_mb} MB for each run)",
+        "memory": f"Ran out of memory. The limits are {limits.max_memory_mb} MB for each run"
+        + (f" and {_groups.total_memory_mb} MB for all runs together" if _groups else ""),
         "files": f"Created more than {MAX_FILES} files",
         "output": f"Wrote more than {limits.max_output_bytes} bytes of output",
     }

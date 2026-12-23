@@ -61,7 +61,7 @@ def test_memory_of_the_kernel_counts(groups):
     outcome = run_unrestricted_python(HIDDEN_MEMORY, HIDDEN_LIMITS)
     assert outcome.stopped_by == "memory", outcome
     assert "FILLED" not in outcome.stdout
-    assert outcome.usage.was_killed and "80 MB" in outcome.usage.kill_reason
+    assert outcome.usage.was_killed and "80 MB for each run and 512 MB" in outcome.usage.kill_reason
 
 
 def test_without_groups_the_same_program_is_not_stopped(without_groups):
@@ -70,19 +70,28 @@ def test_without_groups_the_same_program_is_not_stopped(without_groups):
 
 
 def test_all_runs_together_are_limited(groups):
-    isolation.use_control_groups(150)
     outcomes = []
 
     def run():
-        code = "import time; x = b'x' * 90_000_000; time.sleep(3); print('kept it')"
+        code = "import time; x = b'x' * 90_000_000; time.sleep(1)"
         outcomes.append(run_unrestricted_python(code, ResourceLimits(max_memory_mb=128)))
 
-    threads = [threading.Thread(target=run) for _ in range(2)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert sorted(o.stopped_by or "" for o in outcomes) == ["", "memory"], outcomes
+    def run_two():
+        outcomes.clear()
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+    run_two()
+    assert [o.stopped_by for o in outcomes] == [None, None], outcomes  # the control
+    isolation.use_control_groups(150)
+    run_two()
+    # Each run alone stays below its own limit. Usually one is stopped, but if both ask for
+    # memory at the same moment, the kernel may stop both.
+    assert "memory" in [o.stopped_by for o in outcomes], outcomes
+    assert all(o.usage.memory_peak_mb < 128 for o in outcomes)
 
 
 def test_a_second_process_is_refused_even_without_the_filter(groups, monkeypatch):
