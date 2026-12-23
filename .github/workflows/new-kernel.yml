@@ -1,0 +1,30 @@
+# Fails when the newest Linux has a system call that the filter has not considered.
+name: New kernel
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: [seccomp_filter.py, .github/workflows/new-kernel.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  system-calls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements-dev.txt
+      - name: Get the tables of the newest Linux
+        run: |
+          mkdir tables
+          source=https://raw.githubusercontent.com/torvalds/linux/master
+          curl -sSfL --retry 3 -o tables/syscall_64.tbl "$source/arch/x86/entry/syscalls/syscall_64.tbl"
+          curl -sSfL --retry 3 -o tables/syscall.tbl "$source/scripts/syscall.tbl"
+      - run: LINUX_TABLES=tables python -m pytest tests/test_system_calls.py -k considered

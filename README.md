@@ -19,7 +19,7 @@ input -> parser -> analyzer -> policy -> path rules -> isolated run -> audit log
 | Network | None. Sockets cannot be created |
 | Processes | Sees only itself. Cannot start a process or thread |
 | Privileges | An unprivileged user without capabilities, also when root starts the sandbox |
-| System calls | A seccomp filter refuses 88 calls on x86_64 and 80 on ARM64, such as `ptrace`, `mount`, `bpf` and `io_uring_setup` |
+| System calls | A seccomp filter allows only the calls that such a program needs (138 on x86_64, 115 on ARM64), and refuses all others, also those of later kernels |
 | Limits | 5 s of CPU, 10 s in total, 128 MB of address space, 10 KB of output. If you allow files: 8 MB in each of the two folders and 1000 files in total |
 | Memory of the kernel, processes, and all runs together | With [control groups](#limits-for-all-runs-together): 128 MB and one process for each run, 512 MB for all runs |
 
@@ -31,7 +31,7 @@ The checks before the run catch mistakes and give clear messages. **They are not
 
 - **Bugs in the Linux kernel.** The sandbox shares the host's kernel. For code from strangers on the internet, use a virtual machine or [gVisor](https://gvisor.dev) as well.
 - **Side channels**, such as measuring the processor's caches.
-- **Heavy use without control groups.** The dashboard limits how many runs happen at a time, but the memory that the kernel uses for them, such as 30 MB of pipes for each run, is then not limited.
+- **Heavy use without control groups.** The dashboard limits how many runs happen at a time, but the memory that the kernel uses for them, such as pipes and page tables, is then not counted.
 - **Other users of the same machine.** Everyone who can log in to it can open the dashboard, unless you use tokens.
 - **Facts about the host.** A program can see the kernel version, the processor, the size and use of the memory, the uptime, and the path and disk of the files that make up its root.
 - It has had no independent security review.

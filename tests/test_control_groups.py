@@ -52,19 +52,25 @@ def groups():
     isolation.use_control_groups(TOTAL_MB)
 
 
+ALLOW_EVERYTHING = seccomp_filter._instruction(0x06, 0x7FFF0000)
+
+
 @pytest.fixture
-def without_groups(monkeypatch):
-    monkeypatch.setattr(isolation, "_groups", None)
+def no_filter(monkeypatch):
+    """The control groups must hold without the help of the system call filter."""
+    isolation.require_isolation()  # needs the filter
+    monkeypatch.setattr(seccomp_filter, "build", lambda: ALLOW_EVERYTHING)
 
 
-def test_memory_of_the_kernel_counts(groups):
+def test_memory_of_the_kernel_counts(groups, no_filter):
     outcome = run_unrestricted_python(HIDDEN_MEMORY, HIDDEN_LIMITS)
     assert outcome.stopped_by == "memory", outcome
     assert "FILLED" not in outcome.stdout
     assert outcome.usage.was_killed and "80 MB for each run and 512 MB" in outcome.usage.kill_reason
 
 
-def test_without_groups_the_same_program_is_not_stopped(without_groups):
+def test_without_groups_the_same_program_is_not_stopped(no_filter, monkeypatch):
+    monkeypatch.setattr(isolation, "_groups", None)
     outcome = run_unrestricted_python(HIDDEN_MEMORY, HIDDEN_LIMITS)
     assert outcome.stdout == "FILLED\n", outcome.stderr
 
@@ -94,9 +100,7 @@ def test_all_runs_together_are_limited(groups):
     assert all(o.usage.memory_peak_mb < 128 for o in outcomes)
 
 
-def test_a_second_process_is_refused_even_without_the_filter(groups, monkeypatch):
-    allow_everything = seccomp_filter._instruction(0x06, 0x7FFF0000)
-    monkeypatch.setattr(seccomp_filter, "build", lambda: allow_everything)
+def test_a_second_process_is_refused_even_without_the_filter(groups, no_filter, monkeypatch):
     fork = "import os\nif os.fork() == 0: os._exit(0)\nprint('FORKED')"
     outcome = run_unrestricted_python(fork, ResourceLimits(max_memory_mb=400))
     assert "FORKED" not in outcome.stdout and "BlockingIOError" in outcome.stderr
