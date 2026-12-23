@@ -317,8 +317,6 @@ class SandboxCLI:
         print(f"\n  {Colors.BOLD}{Colors.CYAN}═══ Active Security Policy ═══{Colors.RESET}")
         print(f"  {Colors.BOLD}Python:{Colors.RESET}")
         print(f"    Allowed modules:  {summary.get('python_allowed_modules', 0)}")
-        print(f"    Blocked modules:  {summary.get('python_blocked_modules', 0)}")
-        print(f"    Blocked builtins: {summary.get('python_blocked_builtins', 0)}")
         print(f"  {Colors.BOLD}Shell:{Colors.RESET}")
         print(f"    Allowed commands: {summary.get('shell_allowed_commands', 0)}")
         print(f"    Blocked commands: {summary.get('shell_blocked_commands', 0)}")

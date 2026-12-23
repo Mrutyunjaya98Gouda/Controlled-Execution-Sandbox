@@ -1,6 +1,6 @@
 # Which layer stops which attack
 
-Measured on Linux 6.18.44-fc-v4990, x86_64, Python 3.13.18.
+Measured on Linux 6.18.44-fc-v5705, x86_64, Python 3.13.18.
 
 - **Checks**: the parser, analyzer, policy and path rules refused the code before running it.
 - **Isolation**: the code ran with full Python and no checks, and still reached nothing.
@@ -53,4 +53,5 @@ These reach a blocked module without naming it, so the checks let them run.
 
 ## Cost
 
-Starting Python takes 10 ms (median of 30). In the sandbox it takes 20 ms.
+Starting Python takes 12 ms (median of 30). In the sandbox it takes 19 ms.
+In gVisor it takes 88 ms.

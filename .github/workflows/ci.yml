@@ -2,8 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [master, main]
+    branches: [master]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -18,8 +19,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
           cache: pip
@@ -37,7 +40,9 @@ jobs:
           sudo loginctl enable-linger "$(id -un)"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           systemd-run --user --scope -q -p Delegate=yes env REQUIRE_CONTROL_GROUPS=1 REQUIRE_GVISOR=1 \
-            "$(which python)" -m pytest -q
+            "$(which python)" -m pytest -q --cov
+      - name: Critical code has at least 85 % branch coverage
+        run: python tests/coverage_gate.py
       - name: The same tests without a control group
         run: pytest -q
       - name: The same tests when root starts the sandbox
@@ -56,8 +61,38 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap python3-venv
       - run: sudo deploy/install-gvisor.sh
       - name: Install, attack, upgrade, roll back and remove the service
         run: THROW_AWAY_MACHINE=yes tests/service.sh
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Follow the installation in the README as written
+        run: tests/readme.sh
+      - name: No known vulnerability in what is installed
+        run: |
+          python3 -m venv /tmp/tools
+          /tmp/tools/bin/pip install -q pip-audit==2.10.1 build==1.6.1
+          /tmp/tools/bin/pip-audit --require-hashes --disable-pip -r requirements.txt
+      - name: Build the package twice, with the same result
+        run: |
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          for n in 1 2; do
+            git clone -q . /tmp/build$n
+            (cd /tmp/build$n && /tmp/tools/bin/python -m build -q --wheel -o /tmp/dist$n)
+          done
+          cmp /tmp/dist1/*.whl /tmp/dist2/*.whl
+          mkdir dist && cp /tmp/dist1/*.whl dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist

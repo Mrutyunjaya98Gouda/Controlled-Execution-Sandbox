@@ -5,6 +5,7 @@
 
 // ─── State ──────────────────────────────────────────────────
 let isExecuting = false;
+let pipelineTimers = [];
 
 // ─── Initialization ─────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
@@ -169,6 +170,9 @@ function displayResult(result) {
 
 // ─── Pipeline Animation ────────────────────────────────────
 function resetPipeline() {
+    // Steps of the last run that are not shown yet must not appear in this one.
+    pipelineTimers.forEach(clearTimeout);
+    pipelineTimers = [];
     for (let i = 1; i <= 6; i++) {
         const step = document.getElementById(`pipe-${i}`);
         step.className = 'pipeline-step';
@@ -187,9 +191,12 @@ function animatePipeline(stepNum, state) {
 
 function animatePipelineResult(result) {
     const delay = 120;
+    const later = (milliseconds, step, state) => {
+        pipelineTimers.push(setTimeout(() => animatePipeline(step, state), milliseconds));
+    };
 
     // Always passes parsing (Layer 1)
-    setTimeout(() => animatePipeline(1, 'passed'), delay);
+    later(delay, 1, 'passed');
 
     if (!result.allowed) {
         // Find which layer blocked it
@@ -198,34 +205,35 @@ function animatePipelineResult(result) {
         );
 
         if (hasStaticFindings) {
-            setTimeout(() => animatePipeline(2, 'failed'), delay * 2);
-            setTimeout(() => animatePipeline(3, 'failed'), delay * 3);
+            later(delay * 2, 2, 'failed');
+            later(delay * 3, 3, 'failed');
         } else {
-            setTimeout(() => animatePipeline(2, 'passed'), delay * 2);
+            later(delay * 2, 2, 'passed');
 
             const hasPolicyBlock = result.policy_verdict && !result.policy_verdict.allowed;
             if (hasPolicyBlock) {
-                setTimeout(() => animatePipeline(3, 'failed'), delay * 3);
+                later(delay * 3, 3, 'failed');
             } else {
-                setTimeout(() => animatePipeline(3, 'passed'), delay * 3);
-                setTimeout(() => animatePipeline(4, 'failed'), delay * 4);
+                later(delay * 3, 3, 'passed');
+                later(delay * 4, 4, 'failed');
             }
         }
     } else {
         // All passed
         for (let i = 2; i <= 6; i++) {
-            setTimeout(() => animatePipeline(i, 'passed'), delay * i);
+            later(delay * i, i, 'passed');
         }
 
         // Check if resource limits were hit
         if (result.resource_usage?.was_killed) {
-            setTimeout(() => animatePipeline(5, 'failed'), delay * 5);
+            later(delay * 5, 5, 'failed');
         }
     }
 }
 
 // ─── Stats ──────────────────────────────────────────────────
 async function refreshStats() {
+    refreshStatus();
     try {
         const response = await fetch('/api/stats');
         const stats = await response.json();
@@ -245,6 +253,19 @@ async function refreshStats() {
     }
 }
 
+async function refreshStatus() {
+    let state = 'unreachable';
+    try {
+        const response = await fetch('/health');
+        state = response.ok ? 'ok' : 'failing';
+    } catch (err) {
+        console.error('Failed to refresh status:', err);
+    }
+    const texts = { ok: 'Sandbox works', failing: 'Sandbox fails its test', unreachable: 'No connection' };
+    document.getElementById('status-indicator').classList.toggle('bad', state !== 'ok');
+    document.getElementById('status-text').textContent = texts[state];
+}
+
 // ─── Policy ─────────────────────────────────────────────────
 async function refreshPolicy() {
     try {
@@ -260,8 +281,8 @@ async function refreshPolicy() {
                 <span class="policy-item-value">${policy.python_allowed_modules || 0}</span>
             </div>
             <div class="policy-item">
-                <span class="policy-item-label">Blocked Modules</span>
-                <span class="policy-item-value">${policy.python_blocked_modules || 0}</span>
+                <span class="policy-item-label">Runs at a time</span>
+                <span class="policy-item-value">${policy.load_limits?.max_parallel_runs || 0}</span>
             </div>
             <div class="policy-item">
                 <span class="policy-item-label">Allowed Cmds</span>
