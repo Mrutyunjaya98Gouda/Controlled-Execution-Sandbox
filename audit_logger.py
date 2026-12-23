@@ -14,7 +14,7 @@ import os
 import sys
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
@@ -40,6 +40,7 @@ class AuditEntry:
     execution_result: Optional[str] = None
     violations: list[str] = field(default_factory=list)
     duration_ms: float = 0.0
+    user: str = "local"
 
     def to_dict(self) -> dict:
         return {k: v for k, v in asdict(self).items() if v is not None}
@@ -69,13 +70,9 @@ class AuditLogger:
         self.session_id = self._generate_session_id()
         self._session_entries: deque[AuditEntry] = deque(maxlen=max_entries)
 
-        # Session statistics
-        self._stats = {
-            "session_start": datetime.now(timezone.utc).isoformat(),
-            "total_executions": 0,
-            "total_blocked": 0,
-            "total_allowed": 0,
-        }
+        # Session statistics: how often each user got each verdict
+        self._session_start = datetime.now(timezone.utc).isoformat()
+        self._verdicts: Counter[tuple[str, str]] = Counter()
 
     @staticmethod
     def _generate_session_id() -> str:
@@ -86,10 +83,21 @@ class AuditLogger:
 
     @property
     def stats(self) -> dict:
+        return self.stats_of(None)
+
+    def stats_of(self, user: Optional[str]) -> dict:
+        """The numbers of one user, or of everybody with None."""
+        with self._lock:
+            verdicts = Counter()
+            for (name, verdict), count in self._verdicts.items():
+                if user in (None, name):
+                    verdicts[verdict] += count
         return {
             "session_id": self.session_id,
-            **self._stats,
-            "entries_this_session": len(self._session_entries),
+            "session_start": self._session_start,
+            "total_executions": verdicts.total(),
+            "total_blocked": verdicts["BLOCKED"],
+            "total_allowed": verdicts["ALLOWED"],
         }
 
     def log(self, entry: AuditEntry):
@@ -101,11 +109,7 @@ class AuditLogger:
         entry.session_id = self.session_id
         with self._lock:
             self._session_entries.append(entry)
-            self._stats["total_executions"] += 1
-            if entry.verdict == "BLOCKED":
-                self._stats["total_blocked"] += 1
-            elif entry.verdict == "ALLOWED":
-                self._stats["total_allowed"] += 1
+            self._verdicts[entry.user, entry.verdict] += 1
 
         # Write to JSONL file
         self._write_entry(entry)
@@ -121,6 +125,7 @@ class AuditLogger:
         resource_usage: Optional[dict] = None,
         details: Optional[dict] = None,
         duration_ms: float = 0.0,
+        user: str = "local",
     ) -> AuditEntry:
         """Convenience method to log an execution event."""
         entry = AuditEntry(
@@ -136,6 +141,7 @@ class AuditLogger:
             execution_result=result[:1000] if result else None,  # Truncate long results
             violations=violations or [],
             duration_ms=duration_ms,
+            user=user,
         )
         self.log(entry)
         return entry
@@ -153,9 +159,9 @@ class AuditLogger:
         except OSError as e:
             print(f"[AUDIT] Failed to write log: {e}", file=sys.stderr)
 
-    def get_session_logs(self, limit: int = 100) -> list[dict]:
-        """Get recent log entries from this session."""
-        return [e.to_dict() for e in self._entries()[-limit:]]
+    def get_session_logs(self, limit: int = 100, user: Optional[str] = None) -> list[dict]:
+        """Get recent log entries from this session, of one user or of everybody with None."""
+        return [e.to_dict() for e in self._entries(user)[-limit:]]
 
     def get_all_logs(self, limit: int = 100) -> list[dict]:
         """Read log entries from the persistent log file."""
@@ -172,14 +178,14 @@ class AuditLogger:
                 continue
         return entries
 
-    def _entries(self) -> list[AuditEntry]:
+    def _entries(self, user: Optional[str] = None) -> list[AuditEntry]:
         with self._lock:
-            return list(self._session_entries)
+            return [e for e in self._session_entries if user in (None, e.user)]
 
-    def get_violations_summary(self) -> dict:
+    def get_violations_summary(self, user: Optional[str] = None) -> dict:
         """Get a summary of all violations in this session."""
         violations = {}
-        for entry in self._entries():
+        for entry in self._entries(user):
             for v in entry.violations:
                 violations[v] = violations.get(v, 0) + 1
 
@@ -189,16 +195,6 @@ class AuditLogger:
             "violation_counts": dict(
                 sorted(violations.items(), key=lambda x: x[1], reverse=True)
             ),
-        }
-
-    def clear_session(self):
-        """Clear the in-memory session log."""
-        self._session_entries.clear()
-        self._stats = {
-            "session_start": datetime.now(timezone.utc).isoformat(),
-            "total_executions": 0,
-            "total_blocked": 0,
-            "total_allowed": 0,
         }
 
     def export_session(self, filepath: Optional[str] = None) -> str:

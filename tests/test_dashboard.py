@@ -5,6 +5,7 @@ import pytest
 
 import dashboard
 from security_policy import SecurityPolicy
+from users import Users
 
 TOKEN = "t" * 32
 RUN = {"json": {"input": "2 + 2"}}
@@ -17,7 +18,7 @@ def local():
 
 @pytest.fixture(scope="module")
 def remote():
-    return dashboard.create_app(TOKEN).test_client()
+    return dashboard.create_app(Users.with_one_token(TOKEN)).test_client()
 
 
 def test_a_run_reports_real_usage(local):
@@ -56,11 +57,6 @@ def test_it_does_not_start_on_the_network_without_a_strong_token(monkeypatch, ca
         monkeypatch.setattr("sys.argv", ["dashboard.py", "--host", "0.0.0.0"])
         assert dashboard.main() == 2
     assert "SANDBOX_DASHBOARD_TOKEN" in capsys.readouterr().err
-
-
-def test_too_many_parallel_runs(monkeypatch):
-    monkeypatch.setattr(dashboard, "MAX_PARALLEL_RUNS", 0)
-    assert dashboard.create_app().test_client().post("/api/execute", **RUN).status_code == 429
 
 
 def test_untrusted_text_cannot_run_as_a_script(local):

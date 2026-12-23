@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from resource_monitor import ResourceLimits
+from scheduler import LoadLimits
 from static_analyzer import SecurityReport, Severity
 
 
@@ -90,6 +91,7 @@ class SecurityPolicy:
                 Severity[rule["severity"]]
                 rule["description"]
             self.limits = self._read_limits(config["resource_limits"])
+            self.load_limits = self._read_load_limits(config["load_limits"])
         except KeyError as e:
             raise PolicyError(f"The policy {self.config_path} has no valid entry for {e}") from e
         except (OSError, ValueError, TypeError, re.error) as e:
@@ -103,6 +105,15 @@ class SecurityPolicy:
         if unknown:
             raise ValueError(f"unknown limits: {', '.join(sorted(unknown))}")
         return ResourceLimits(**{names[key]: value for key, value in section.items()})
+
+    def _read_load_limits(self, section: dict) -> LoadLimits:
+        unknown = set(section) ^ set(vars(LoadLimits()))
+        if unknown:
+            raise ValueError(f"load_limits has missing or unknown entries: {', '.join(sorted(unknown))}")
+        limits = LoadLimits(**section)
+        if limits.total_memory_mb < self.limits.max_memory_mb:
+            raise ValueError("load_limits.total_memory_mb is lower than the memory of a single run")
+        return limits
 
     def evaluate_python(self, code: str, static_report: SecurityReport) -> PolicyVerdict:
         """Evaluate Python code against the policy."""
@@ -254,4 +265,5 @@ class SecurityPolicy:
             "shell_blocked_commands": len(sh_config.get("blocked_commands", [])),
             "dangerous_patterns": len(self.config.get("dangerous_patterns", [])),
             "resource_limits": limits,
+            "load_limits": vars(self.load_limits),
         }

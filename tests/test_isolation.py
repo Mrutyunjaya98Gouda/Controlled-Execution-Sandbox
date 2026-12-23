@@ -82,7 +82,9 @@ def test_endless_output_is_cut_off(stream):
 
 def test_memory_is_measured():
     outcome = run_unrestricted_python("x = b'x' * 60_000_000\nimport time; time.sleep(0.1)", ROOMY)
-    assert 60 < outcome.usage.memory_peak_mb < 100
+    # 60,000,000 bytes are 57 MB of 1024 * 1024. A control group does not count libraries that
+    # were in memory before the run, so it may add little to that.
+    assert 57 < outcome.usage.memory_peak_mb < 100
 
 
 def test_scratch_space_is_small_and_not_kept():

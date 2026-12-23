@@ -371,5 +371,13 @@
         "max_output_bytes": 10240,
         "max_file_size_bytes": 0,
         "max_wall_time_seconds": 10
+    },
+    "load_limits": {
+        "max_parallel_runs": 4,
+        "max_parallel_runs_per_user": 2,
+        "max_waiting_runs": 32,
+        "max_waiting_runs_per_user": 8,
+        "max_wait_seconds": 30,
+        "total_memory_mb": 512
     }
 }

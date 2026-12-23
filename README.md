@@ -21,6 +21,7 @@ input -> parser -> analyzer -> policy -> path rules -> isolated run -> audit log
 | Privileges | An unprivileged user without capabilities, also when root starts the sandbox |
 | System calls | A seccomp filter refuses 88 calls on x86_64 and 80 on ARM64, such as `ptrace`, `mount`, `bpf` and `io_uring_setup` |
 | Limits | 5 s of CPU, 10 s in total, 128 MB of address space, 10 KB of output. If you allow files: 8 MB in each of the two folders and 1000 files in total |
+| Memory of the kernel, processes, and all runs together | With [control groups](#limits-for-all-runs-together): 128 MB and one process for each run, 512 MB for all runs |
 
 If any part cannot be set up, nothing runs. The sandbox tests itself from the inside before the first run.
 
@@ -30,8 +31,8 @@ The checks before the run catch mistakes and give clear messages. **They are not
 
 - **Bugs in the Linux kernel.** The sandbox shares the host's kernel. For code from strangers on the internet, use a virtual machine or [gVisor](https://gvisor.dev) as well.
 - **Side channels**, such as measuring the processor's caches.
-- **Heavy use.** Each run is limited, and the dashboard allows four at a time, but there are no limits per user.
-- **Other users of the same machine.** Everyone who can log in to it can open the dashboard, unless you set a token.
+- **Heavy use without control groups.** The dashboard limits how many runs happen at a time, but the memory that the kernel uses for them, such as 30 MB of pipes for each run, is then not limited.
+- **Other users of the same machine.** Everyone who can log in to it can open the dashboard, unless you use tokens.
 - **Facts about the host.** A program can see the kernel version, the processor, the size and use of the memory, the uptime, and the path and disk of the files that make up its root.
 - It has had no independent security review.
 
@@ -86,7 +87,30 @@ export SANDBOX_DASHBOARD_TOKEN=$(openssl rand -hex 32)
 python dashboard.py --host 0.0.0.0
 ```
 
+For several people, give each one a token. Only hashes are kept in the file. Users see their own entries, and administrators see all of them. A change to the file counts at once.
+
+```bash
+python dashboard.py --users users.json --add-user alice           # prints the token once
+python dashboard.py --users users.json --add-user boss --admin
+python dashboard.py --users users.json --remove-user alice
+python dashboard.py --users users.json --host 0.0.0.0
+```
+
+**When many runs arrive**, four run at the same time, at most two of them for one user, and the others wait for up to 30 seconds. A free place goes to the user with the fewest runs in progress. If 32 are waiting, or 8 of the same user, the reply is error 429. These numbers are under `load_limits` in the policy.
+
 It uses Flask's built-in server without TLS. Put it behind a reverse proxy, and never offer it to the public internet.
+
+### Limits for all runs together
+
+The kernel's control groups (cgroup v2) limit all memory of a run, including what the kernel uses for it, and what all runs use together. Linux allows this only in a group that was delegated to the program, which systemd does on request:
+
+```bash
+systemd-run --user --scope -p Delegate=yes python dashboard.py --require-control-groups
+```
+
+Without a delegated group, the dashboard starts with a message that says so, and `/policy` in the command line shows it. With `--require-control-groups` it does not start.
+
+### Policy
 
 Change the allowed modules, commands and limits in [policy_config.json](policy_config.json). Raise `max_file_size_bytes` to let programs write to `/work` and `/tmp`. A policy with a mistake in it is refused, and nothing runs.
 
@@ -97,6 +121,7 @@ What was typed, and the result, is kept in `logs/`, which only you can read. The
 ```bash
 pip install -r requirements-dev.txt
 pytest
+systemd-run --user --scope -p Delegate=yes python -m pytest   # with the tests of control groups
 python -m benchmarks.escape_matrix
 ```
 
