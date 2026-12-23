@@ -62,6 +62,7 @@ Everything up to the supervisor is trusted. The program, its input and its outpu
 ## What it does not promise
 
 - **A bug in the Linux kernel can break the isolation.** gVisor makes that much harder, but it can have bugs too. For the highest risk, use a virtual machine that you throw away.
+- **A server that no input can stop.** The checks before the run use Python's own parser in the trusted process, and Python's documentation says that some input can crash it. The program would not run, and systemd starts the service again, but runs in progress would end. Fuzzing has found errors there, and no crash so far.
 - **Side channels**, such as measuring caches or how busy the machine is.
 - **Secrecy of facts about the host**, such as the version of the kernel, the processor, the uptime and the paths of Python's files.
 - **Memory limits for all runs without control groups.** Then only the limits for each process hold.

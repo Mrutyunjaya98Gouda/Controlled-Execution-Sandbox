@@ -8,6 +8,7 @@ import os
 import random
 import time
 import unicodedata
+from collections import Counter
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -25,7 +26,7 @@ from controlled_sandbox.users import Users, UsersError
 SECONDS = float(os.environ.get("FUZZ_SECONDS", "3"))
 SEEDS = [a.code.format(secret="/etc/x", folder="/etc", port=1, pid=1) for a in ATTACKS] + [
     *DISGUISED.values(), "2 + 2", "!echo a 'b c' \"d\"", "$date", "!head -n 1 ../x", "lambda x: (yield)",
-    "f'{x!r:>{w}}'", "match x:\n case [1, *_]: pass", "async def f():\n await g()", "x = '''\n", "!", "$", "\\",
+    "f'{x!r:>{w}}'", "f'{x:\\u12}'", "match x:\n case [1, *_]: pass", "async def f():\n await g()", "x = '''\n", "!", "$", "\\",
 ]  # fmt: skip
 PIECES = ["(", ")", "[" * 200, "-" * 2000, "\0", "\ud800", "\u202e", "'", '"', "\n", "\t", ";", "&&", "..", "/",
           "~", "{", "}", "import os", "__", ".", "0x", "9" * 5000, "é", "\N{SNOWMAN}", "#", "\\", "!", "$("]  # fmt: skip
@@ -68,9 +69,12 @@ def test_every_input_gets_an_answer_and_an_entry(engine):
         if len(text) < 2000 and rng.random() < 0.05:
             corpus.append(text)
     assert engine.audit.stats["total_executions"] == count > 100
-    entries = [json.loads(line) for line in open(engine.audit.log_file, encoding="utf-8")]
-    starts = [e["run_id"] for e in entries if e["event_type"] == "START"]
-    assert len(starts) == engine.audit.stats["total_allowed"] and len(entries) == count + len(starts)
+    kinds = Counter()
+    with open(engine.audit.log_file, encoding="utf-8") as log:
+        for line in log:  # one at a time, because a long run writes gigabytes
+            kinds[json.loads(line)["event_type"]] += 1
+    assert kinds["START"] == engine.audit.stats["total_allowed"]
+    assert kinds["EXECUTION"] + kinds["BLOCK"] == count
 
 
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
